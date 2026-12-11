@@ -511,3 +511,29 @@ def analyze_corridor_routes(
         "recommended_alternate": recommended_alternate,
         "routes": evaluated_routes,
     }
+def build_route_analysis(
+    origin: str | None = None,
+    destination: str | None = None,
+    departure_time: str | None = None,
+    load_weight_lbs: float = 35500.0,
+    checkpoint_interval_miles: float = 25.0,
+    slider_offset_hours: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    origin_q = origin or kwargs.get("origin_query") or kwargs.get("origin_city") or ""
+    dest_q = destination or kwargs.get("destination_query") or kwargs.get("destination_city") or ""
+    weight = kwargs.get("load_weight", kwargs.get("load_weight_lbs", load_weight_lbs))
+    interval = kwargs.get(
+        "checkpoint_interval",
+        kwargs.get("checkpoint_interval_miles", checkpoint_interval_miles),
+    )
+    offset = kwargs.get("hours_offset", kwargs.get("slider_offset_hours", slider_offset_hours))
+
+    return analyze_corridor_routes(
+        origin_query=str(origin_q),
+        destination_query=str(dest_q),
+        departure_time=departure_time,
+        load_weight_lbs=float(weight),
+        checkpoint_interval_miles=float(interval),
+        slider_offset_hours=int(offset or 0),
+    )
