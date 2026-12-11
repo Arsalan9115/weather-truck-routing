@@ -54,10 +54,15 @@ export default function App() {
   const routes = Array.isArray(analysis?.routes)
     ? analysis.routes.filter(Boolean)
     : [];
+
+  const getRouteKey = (rt, idx = 0) => rt?.id ?? rt?.route_index ?? idx;
+
   const activeRoute =
-    routes.find((r) => (r?.id ?? r?.route_index) === selectedRouteId) ||
+    routes.find((r, idx) => getRouteKey(r, idx) === selectedRouteId) ||
     routes[0] ||
     null;
+
+  const getCheckpointMile = (cp) => cp?.mile ?? cp?.mile_marker ?? 0;
 
   useEffect(() => {
     const cps = Array.isArray(activeRoute?.checkpoints)
@@ -68,7 +73,7 @@ export default function App() {
       return;
     }
     const stillExists = cps.find(
-      (cp) => cp?.mile !== undefined && cp?.mile === selectedCheckpoint?.mile
+      (cp) => getCheckpointMile(cp) === getCheckpointMile(selectedCheckpoint)
     );
     setSelectedCheckpoint(stillExists || cps[0] || null);
   }, [activeRoute]);
@@ -126,10 +131,10 @@ export default function App() {
     if (!analysis || !routes.length) return;
 
     const bounds = [];
+    const activeId = activeRoute ? getRouteKey(activeRoute, 0) : null;
 
     routes.forEach((rt, idx) => {
-      const rtId = rt?.id ?? rt?.route_index ?? idx;
-      const activeId = activeRoute?.id ?? activeRoute?.route_index ?? 0;
+      const rtId = getRouteKey(rt, idx);
       const isSelected = activeRoute && rtId === activeId;
       const geom = Array.isArray(rt?.geometry)
         ? rt.geometry
@@ -158,6 +163,7 @@ export default function App() {
       const cps = Array.isArray(activeRoute.checkpoints)
         ? activeRoute.checkpoints.filter(Boolean)
         : [];
+
       for (let i = 0; i < cps.length - 1; i += 1) {
         const a = cps[i];
         const b = cps[i + 1];
@@ -188,10 +194,9 @@ export default function App() {
         if (typeof cp?.lat !== "number" || typeof cp?.lon !== "number") return;
         const m = getCheckpointAtOffset(cp, hourOffset);
         const color = RISK_COLOR[m?.risk] || "#2563eb";
+        const cpMile = getCheckpointMile(cp);
         const isPicked =
-          selectedCheckpoint &&
-          selectedCheckpoint.mile !== undefined &&
-          selectedCheckpoint.mile === cp.mile;
+          selectedCheckpoint && getCheckpointMile(selectedCheckpoint) === cpMile;
 
         L.circleMarker([cp.lat, cp.lon], {
           radius: isPicked ? 18 : 14,
@@ -208,9 +213,7 @@ export default function App() {
           fillOpacity: 0.95,
         });
         marker.bindTooltip(
-          `Mile ${cp.mile ?? cp.mile_marker ?? ""} | +${hourOffset}h: ${
-            m?.risk || "Low"
-          }`
+          `Mile ${cpMile} | +${hourOffset}h: ${m?.risk || "Low"}`
         );
         marker.on("click", () => setSelectedCheckpoint(cp));
         marker.addTo(group);
@@ -259,7 +262,15 @@ export default function App() {
   }
 
   const activeMetrics = getCheckpointAtOffset(selectedCheckpoint, hourOffset);
-  const activeRouteKey = activeRoute?.id ?? activeRoute?.route_index ?? 0;
+  const activeRouteKey = activeRoute ? getRouteKey(activeRoute, 0) : 0;
+
+  const forecastRows =
+    Array.isArray(selectedCheckpoint?.forecast_48h) &&
+    selectedCheckpoint.forecast_48h.length > 0
+      ? selectedCheckpoint.forecast_48h.filter((_, i) => i % 3 === 0)
+      : Array.isArray(selectedCheckpoint?.forecast_windows)
+      ? selectedCheckpoint.forecast_windows
+      : [];
 
   return (
     <div>
@@ -341,7 +352,7 @@ export default function App() {
           {routes.length > 0 && (
             <div className="route-list">
               {routes.map((rt, idx) => {
-                const rtId = rt?.id ?? rt?.route_index ?? idx;
+                const rtId = getRouteKey(rt, idx);
                 const isActive = activeRoute && rtId === activeRouteKey;
                 const summary = rt?.summary || {};
                 const avgScore =
@@ -414,9 +425,8 @@ export default function App() {
           {selectedCheckpoint && activeMetrics && (
             <div className="detail-card">
               <h2>
-                Checkpoint at Mile{" "}
-                {selectedCheckpoint.mile ?? selectedCheckpoint.mile_marker ?? 0}{" "}
-                ({activeRoute?.name || activeRoute?.label || "Route"})
+                Checkpoint at Mile {getCheckpointMile(selectedCheckpoint)} (
+                {activeRoute?.name || activeRoute?.label || "Route"})
               </h2>
 
               <div className="metrics-grid">
@@ -462,21 +472,30 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(Array.isArray(selectedCheckpoint.forecast_48h)
-                      ? selectedCheckpoint.forecast_48h
-                      : []
-                    )
-                      .filter((_, i) => i % 3 === 0)
-                      .map((row, rIdx) => (
-                        <tr key={row?.hour_offset ?? rIdx}>
-                          <td>+{row?.hour_offset ?? rIdx * 3}h</td>
-                          <td>{String(row?.time || "").replace("T", " ")}</td>
+                    {forecastRows.map((row, rIdx) => {
+                      const hr =
+                        row?.hour_offset ?? row?.offset_hours ?? rIdx * 3;
+                      const hrTime =
+                        row?.time ||
+                        (selectedCheckpoint.eta
+                          ? new Date(
+                              new Date(selectedCheckpoint.eta).getTime() +
+                                hr * 3600 * 1000
+                            )
+                              .toISOString()
+                              .slice(0, 16)
+                          : `+${hr}h`);
+                      return (
+                        <tr key={hr}>
+                          <td>+{hr}h</td>
+                          <td>{String(hrTime).replace("T", " ")}</td>
                           <td>{row?.wind_mph ?? 0}</td>
                           <td>{row?.rain_in ?? 0}</td>
                           <td>{row?.snow_in ?? 0}</td>
-                          <td>{row?.risk || "Low"}</td>
+                          <td>{row?.risk || row?.risk_level || "Low"}</td>
                         </tr>
-                      ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
