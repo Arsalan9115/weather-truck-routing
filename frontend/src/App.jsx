@@ -51,51 +51,69 @@ export default function App() {
     layerGroupRef.current = group;
   }, []);
 
-  const routes = analysis?.routes || [];
+  const routes = Array.isArray(analysis?.routes)
+    ? analysis.routes.filter(Boolean)
+    : [];
   const activeRoute =
-    routes.find((r) => r.id === selectedRouteId) || routes[0] || null;
+    routes.find((r) => (r?.id ?? r?.route_index) === selectedRouteId) ||
+    routes[0] ||
+    null;
 
   useEffect(() => {
-    if (!activeRoute) {
+    const cps = Array.isArray(activeRoute?.checkpoints)
+      ? activeRoute.checkpoints.filter(Boolean)
+      : [];
+    if (!cps.length) {
       setSelectedCheckpoint(null);
       return;
     }
-    const stillExists = activeRoute.checkpoints.find(
-      (cp) => cp.mile === selectedCheckpoint?.mile
+    const stillExists = cps.find(
+      (cp) => cp?.mile !== undefined && cp?.mile === selectedCheckpoint?.mile
     );
-    setSelectedCheckpoint(stillExists || activeRoute.checkpoints[0] || null);
+    setSelectedCheckpoint(stillExists || cps[0] || null);
   }, [activeRoute]);
 
   function getCheckpointAtOffset(cp, offset) {
     if (!cp) return null;
+    const baseWeather = cp.weather || {};
+    const baseRisk = cp.risk || cp.risk_level || "Low";
+    const baseWind = cp.wind_mph ?? baseWeather.wind_mph ?? 0;
+    const baseGust = cp.gust_mph ?? baseWeather.gust_mph ?? baseWind;
+    const baseRain = cp.rain_in ?? baseWeather.rain_in ?? 0;
+    const baseSnow = cp.snow_in ?? baseWeather.snow_in ?? 0;
+    const baseTime = cp.eta || cp.time || "";
+
     if (offset === 0) {
       return {
-        risk: cp.risk,
-        wind_mph: cp.weather.wind_mph,
-        gust_mph: cp.weather.gust_mph,
-        rain_in: cp.weather.rain_in,
-        snow_in: cp.weather.snow_in,
-        time: cp.eta,
+        risk: baseRisk,
+        wind_mph: baseWind,
+        gust_mph: baseGust,
+        rain_in: baseRain,
+        snow_in: baseSnow,
+        time: baseTime,
       };
     }
-    const slot = (cp.forecast_48h || [])[offset];
+
+    const slots = Array.isArray(cp.forecast_48h) ? cp.forecast_48h : [];
+    const slot = slots[offset];
     if (!slot) {
       return {
-        risk: cp.risk,
-        wind_mph: cp.weather.wind_mph,
-        gust_mph: cp.weather.gust_mph,
-        rain_in: cp.weather.rain_in,
-        snow_in: cp.weather.snow_in,
-        time: cp.eta,
+        risk: baseRisk,
+        wind_mph: baseWind,
+        gust_mph: baseGust,
+        rain_in: baseRain,
+        snow_in: baseSnow,
+        time: baseTime,
       };
     }
+
     return {
-      risk: slot.risk,
-      wind_mph: slot.wind_mph,
-      gust_mph: slot.gust_mph ?? slot.wind_mph,
-      rain_in: slot.rain_in,
-      snow_in: slot.snow_in,
-      time: slot.time,
+      risk: slot.risk || slot.risk_level || baseRisk,
+      wind_mph: slot.wind_mph ?? baseWind,
+      gust_mph: slot.gust_mph ?? slot.wind_mph ?? baseGust,
+      rain_in: slot.rain_in ?? baseRain,
+      snow_in: slot.snow_in ?? baseSnow,
+      time: slot.time || baseTime,
     };
   }
 
@@ -109,24 +127,48 @@ export default function App() {
 
     const bounds = [];
 
-    routes.forEach((rt) => {
-      const isSelected = activeRoute && rt.id === activeRoute.id;
-      const line = L.polyline(rt.geometry, {
-        color: isSelected ? "#1d4ed8" : "#94a3b8",
-        weight: isSelected ? 4 : 3,
-        opacity: isSelected ? 0.55 : 0.35,
-        dashArray: isSelected ? undefined : "6 6",
-      });
-      line.on("click", () => setSelectedRouteId(rt.id));
-      line.addTo(group);
-      rt.geometry.forEach(([lat, lon]) => bounds.push([lat, lon]));
+    routes.forEach((rt, idx) => {
+      const rtId = rt?.id ?? rt?.route_index ?? idx;
+      const activeId = activeRoute?.id ?? activeRoute?.route_index ?? 0;
+      const isSelected = activeRoute && rtId === activeId;
+      const geom = Array.isArray(rt?.geometry)
+        ? rt.geometry
+        : Array.isArray(rt?.coordinates)
+        ? rt.coordinates
+        : [];
+
+      if (geom.length > 0) {
+        const line = L.polyline(geom, {
+          color: isSelected ? "#1d4ed8" : "#94a3b8",
+          weight: isSelected ? 4 : 3,
+          opacity: isSelected ? 0.55 : 0.35,
+          dashArray: isSelected ? undefined : "6 6",
+        });
+        line.on("click", () => setSelectedRouteId(rtId));
+        line.addTo(group);
+        geom.forEach(([lat, lon]) => {
+          if (typeof lat === "number" && typeof lon === "number") {
+            bounds.push([lat, lon]);
+          }
+        });
+      }
     });
 
     if (activeRoute) {
-      const cps = activeRoute.checkpoints || [];
+      const cps = Array.isArray(activeRoute.checkpoints)
+        ? activeRoute.checkpoints.filter(Boolean)
+        : [];
       for (let i = 0; i < cps.length - 1; i += 1) {
         const a = cps[i];
         const b = cps[i + 1];
+        if (
+          typeof a?.lat !== "number" ||
+          typeof a?.lon !== "number" ||
+          typeof b?.lat !== "number" ||
+          typeof b?.lon !== "number"
+        ) {
+          continue;
+        }
         const mA = getCheckpointAtOffset(a, hourOffset);
         const segColor = RISK_COLOR[mA?.risk] || "#2563eb";
         L.polyline(
@@ -143,12 +185,14 @@ export default function App() {
       }
 
       cps.forEach((cp) => {
+        if (typeof cp?.lat !== "number" || typeof cp?.lon !== "number") return;
         const m = getCheckpointAtOffset(cp, hourOffset);
         const color = RISK_COLOR[m?.risk] || "#2563eb";
         const isPicked =
-          selectedCheckpoint && selectedCheckpoint.mile === cp.mile;
+          selectedCheckpoint &&
+          selectedCheckpoint.mile !== undefined &&
+          selectedCheckpoint.mile === cp.mile;
 
-        // Soft heatmap halo around checkpoint
         L.circleMarker([cp.lat, cp.lon], {
           radius: isPicked ? 18 : 14,
           stroke: false,
@@ -163,7 +207,11 @@ export default function App() {
           fillColor: color,
           fillOpacity: 0.95,
         });
-        marker.bindTooltip(`Mile ${cp.mile} | +${hourOffset}h: ${m?.risk}`);
+        marker.bindTooltip(
+          `Mile ${cp.mile ?? cp.mile_marker ?? ""} | +${hourOffset}h: ${
+            m?.risk || "Low"
+          }`
+        );
         marker.on("click", () => setSelectedCheckpoint(cp));
         marker.addTo(group);
       });
@@ -197,7 +245,12 @@ export default function App() {
       }
       setAnalysis(data);
       setHourOffset(0);
-      setSelectedRouteId(data.recommended_route_id || data.routes?.[0]?.id || "");
+      const firstId =
+        data?.recommended_route_id ??
+        data?.routes?.[0]?.id ??
+        data?.routes?.[0]?.route_index ??
+        "";
+      setSelectedRouteId(firstId);
     } catch (err) {
       setError(err.message || "Unable to connect to backend.");
     } finally {
@@ -206,6 +259,7 @@ export default function App() {
   }
 
   const activeMetrics = getCheckpointAtOffset(selectedCheckpoint, hourOffset);
+  const activeRouteKey = activeRoute?.id ?? activeRoute?.route_index ?? 0;
 
   return (
     <div>
@@ -286,30 +340,40 @@ export default function App() {
 
           {routes.length > 0 && (
             <div className="route-list">
-              {routes.map((rt) => {
-                const isActive = activeRoute && rt.id === activeRoute.id;
+              {routes.map((rt, idx) => {
+                const rtId = rt?.id ?? rt?.route_index ?? idx;
+                const isActive = activeRoute && rtId === activeRouteKey;
+                const summary = rt?.summary || {};
+                const avgScore =
+                  rt?.avg_risk_score ?? summary?.avg_risk_score ?? 0;
+                const severeMiles = summary?.severe_miles ?? 0;
+                const highMiles =
+                  summary?.high_miles ?? rt?.high_risk_miles ?? 0;
+                const noTravelMiles = summary?.no_travel_miles ?? 0;
+                const durationMin =
+                  rt?.duration_minutes ??
+                  Math.round((rt?.duration_hours || 0) * 60);
+
                 return (
                   <div
-                    key={rt.id}
+                    key={rtId}
                     className={`route-card ${isActive ? "active" : ""}`}
-                    onClick={() => setSelectedRouteId(rt.id)}
+                    onClick={() => setSelectedRouteId(rtId)}
                   >
                     <div className="route-head">
-                      <span>{rt.name}</span>
-                      {rt.recommended && (
+                      <span>{rt?.name || rt?.label || `Route ${idx + 1}`}</span>
+                      {rt?.recommended && (
                         <span className="badge-rec">Recommended</span>
                       )}
                     </div>
                     <div className="route-meta">
-                      {rt.distance_miles} mi ·{" "}
-                      {Math.round(rt.duration_minutes / 60)}h{" "}
-                      {rt.duration_minutes % 60}m · Avg Score:{" "}
-                      {rt.summary.avg_risk_score}
+                      {rt?.distance_miles ?? 0} mi ·{" "}
+                      {Math.round(durationMin / 60)}h {durationMin % 60}m · Avg
+                      Score: {avgScore}
                     </div>
                     <div className="route-meta">
-                      Severe: {rt.summary.severe_miles} mi · High:{" "}
-                      {rt.summary.high_miles} mi · No Travel:{" "}
-                      {rt.summary.no_travel_miles} mi
+                      Severe: {severeMiles} mi · High: {highMiles} mi · No
+                      Travel: {noTravelMiles} mi
                     </div>
                   </div>
                 );
@@ -350,16 +414,19 @@ export default function App() {
           {selectedCheckpoint && activeMetrics && (
             <div className="detail-card">
               <h2>
-                Checkpoint at Mile {selectedCheckpoint.mile} ({activeRoute?.name})
+                Checkpoint at Mile{" "}
+                {selectedCheckpoint.mile ?? selectedCheckpoint.mile_marker ?? 0}{" "}
+                ({activeRoute?.name || activeRoute?.label || "Route"})
               </h2>
 
               <div className="metrics-grid">
                 <div className="metric-item">
                   <small>ETA / Forecast Time</small>
                   <strong>
-                    {hourOffset === 0
+                    {hourOffset === 0 && selectedCheckpoint.eta
                       ? new Date(selectedCheckpoint.eta).toLocaleString()
-                      : activeMetrics.time.replace("T", " ") + " UTC"}
+                      : String(activeMetrics.time || "").replace("T", " ") +
+                        " UTC"}
                   </strong>
                 </div>
                 <div className="metric-item">
@@ -395,16 +462,19 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(selectedCheckpoint.forecast_48h || [])
+                    {(Array.isArray(selectedCheckpoint.forecast_48h)
+                      ? selectedCheckpoint.forecast_48h
+                      : []
+                    )
                       .filter((_, i) => i % 3 === 0)
-                      .map((row) => (
-                        <tr key={row.hour_offset}>
-                          <td>+{row.hour_offset}h</td>
-                          <td>{row.time.replace("T", " ")}</td>
-                          <td>{row.wind_mph}</td>
-                          <td>{row.rain_in}</td>
-                          <td>{row.snow_in}</td>
-                          <td>{row.risk}</td>
+                      .map((row, rIdx) => (
+                        <tr key={row?.hour_offset ?? rIdx}>
+                          <td>+{row?.hour_offset ?? rIdx * 3}h</td>
+                          <td>{String(row?.time || "").replace("T", " ")}</td>
+                          <td>{row?.wind_mph ?? 0}</td>
+                          <td>{row?.rain_in ?? 0}</td>
+                          <td>{row?.snow_in ?? 0}</td>
+                          <td>{row?.risk || "Low"}</td>
                         </tr>
                       ))}
                   </tbody>
