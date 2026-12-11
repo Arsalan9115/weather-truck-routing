@@ -1,20 +1,31 @@
 ﻿from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from .services import build_route_analysis
+from . import services
 
 
 @api_view(["POST"])
 def analyze_routes(request):
-    origin = (request.data.get("origin") or "").strip()
-    destination = (request.data.get("destination") or "").strip()
-    departure_time = request.data.get("departure_time")
-    load_weight = request.data.get("load_weight", 20000)
-    interval = int(request.data.get("interval_miles", 25))
+    data = request.data or {}
+    origin = (
+        data.get("origin")
+        or data.get("origin_query")
+        or data.get("source")
+        or ""
+    ).strip()
+    destination = (
+        data.get("destination")
+        or data.get("destination_query")
+        or data.get("target")
+        or ""
+    ).strip()
+    departure_time = data.get("departure_time") or data.get("depart_iso")
+    load_weight = data.get("load_weight", data.get("load_weight_lbs", 20000))
+    interval = int(data.get("interval_miles", data.get("checkpoint_interval", 25)) or 25)
 
-    if not origin or not destination or not departure_time:
+    if not origin or not destination:
         return Response(
-            {"error": "Origin, destination, and departure_time are required."},
+            {"error": "Origin and destination are required."},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -22,13 +33,22 @@ def analyze_routes(request):
         interval = 25
 
     try:
-        result = build_route_analysis(
-            origin_str=origin,
-            dest_str=destination,
-            depart_iso=departure_time,
-            load_lb=float(load_weight),
-            interval_miles=interval,
-        )
+        if hasattr(services, "analyze_corridor_routes"):
+            result = services.analyze_corridor_routes(
+                origin_query=origin,
+                destination_query=destination,
+                departure_time=departure_time,
+                load_weight_lbs=float(load_weight),
+                checkpoint_interval_miles=float(interval),
+            )
+        else:
+            result = services.build_route_analysis(
+                origin_str=origin,
+                dest_str=destination,
+                depart_iso=departure_time,
+                load_lb=float(load_weight),
+                interval_miles=interval,
+            )
         return Response(result)
     except ValueError as err:
         return Response({"error": str(err)}, status=status.HTTP_400_BAD_REQUEST)
