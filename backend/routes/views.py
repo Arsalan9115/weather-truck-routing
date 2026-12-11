@@ -1,39 +1,40 @@
-﻿from rest_framework import status
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
-from .services import build_route_analysis
+﻿def build_route_analysis(
+    origin_str: str = "",
+    dest_str: str = "",
+    depart_iso: str | None = None,
+    load_lb: float = 20000.0,
+    interval_miles: float = 25.0,
+    slider_offset_hours: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    resolved_origin = (
+        origin_str
+        or kwargs.get("origin")
+        or kwargs.get("origin_query")
+        or ""
+    )
+    resolved_dest = (
+        dest_str
+        or kwargs.get("destination")
+        or kwargs.get("destination_query")
+        or ""
+    )
+    resolved_depart = depart_iso or kwargs.get("departure_time")
+    resolved_load = kwargs.get("load_weight_lbs", kwargs.get("load_weight", load_lb))
+    resolved_interval = kwargs.get(
+        "checkpoint_interval_miles",
+        kwargs.get("checkpoint_interval", interval_miles),
+    )
+    resolved_offset = kwargs.get(
+        "hours_offset",
+        kwargs.get("slider_offset_hours", slider_offset_hours),
+    )
 
-
-@api_view(["POST"])
-def analyze_routes(request):
-    origin = (request.data.get("origin") or "").strip()
-    destination = (request.data.get("destination") or "").strip()
-    departure_time = request.data.get("departure_time")
-    load_weight = request.data.get("load_weight", 20000)
-    interval = int(request.data.get("interval_miles", 25))
-
-    if not origin or not destination or not departure_time:
-        return Response(
-            {"error": "Origin, destination, and departure_time are required."},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-
-    if interval not in (10, 25, 50):
-        interval = 25
-
-    try:
-        result = build_route_analysis(
-            origin_str=origin,
-            dest_str=destination,
-            depart_iso=departure_time,
-            load_lb=float(load_weight),
-            interval_miles=interval,
-        )
-        return Response(result)
-    except ValueError as err:
-        return Response({"error": str(err)}, status=status.HTTP_400_BAD_REQUEST)
-    except Exception as err:
-        return Response(
-            {"error": f"Failed to compute route forecast: {str(err)}"},
-            status=status.HTTP_502_BAD_GATEWAY,
-        )
+    return analyze_corridor_routes(
+        origin_query=str(resolved_origin).strip(),
+        destination_query=str(resolved_dest).strip(),
+        departure_time=resolved_depart,
+        load_weight_lbs=float(resolved_load),
+        checkpoint_interval_miles=float(resolved_interval),
+        slider_offset_hours=int(resolved_offset or 0),
+    )
