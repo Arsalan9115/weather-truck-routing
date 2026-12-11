@@ -56,7 +56,6 @@ def geocode_place(query: str, timeout: float = 10.0) -> dict[str, Any]:
     if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
         return cached[1]
 
-    # 1. Primary: Open-Meteo Geocoding API
     try:
         resp = requests.get(
             OPEN_METEO_GEOCODE_URL,
@@ -85,7 +84,6 @@ def geocode_place(query: str, timeout: float = 10.0) -> dict[str, Any]:
     except requests.RequestException:
         pass
 
-    # 2. Fallback: Nominatim
     headers = {"User-Agent": "CorridorWeatherLoadPlanner/1.0 (arsalan9115@github.com)"}
     resp = requests.get(
         NOMINATIM_SEARCH_URL,
@@ -133,7 +131,7 @@ def fetch_osrm_routes(
     formatted: list[dict[str, Any]] = []
     for idx, r in enumerate(routes[:3]):
         geom = r.get("geometry") or {}
-        raw_coords = geom.get("coordinates") or []  # [lon, lat]
+        raw_coords = geom.get("coordinates") or []
         latlon_coords = [
             [float(pt[1]), float(pt[0])]
             for pt in raw_coords
@@ -218,10 +216,6 @@ def fetch_batch_hourly_weather(
     forecast_days: int = 3,
     timeout: float = 15.0,
 ) -> dict[str, dict[str, list[Any]]]:
-    """
-    Fetches hourly weather for all checkpoints using rounded-coordinate caching,
-    deduplication, 429 retry backoff, and safe fallback so rate limits never break demos.
-    """
     if not checkpoints:
         return {}
 
@@ -407,7 +401,6 @@ def evaluate_route_corridor(
             high_or_worse_miles += seg_len
         prev_mile = mile_val
 
-        # Sample +0h, +3h, +6h, +9h windows for table display
         windows: list[dict[str, Any]] = []
         for offset in (0, 3, 6, 9):
             w_idx = max(0, min(hour_idx + offset, max_len - 1))
@@ -447,9 +440,9 @@ def evaluate_route_corridor(
 
     return {
         **route,
-        "avg_risk_score": avg_score,
-        "max_risk_score": max_score,
-        "high_risk_miles": round(high_or_worse_miles, 1),
+        "avg_risk_score": float(avg_score),
+        "max_risk_score": int(max_score),
+        "high_risk_miles": round(float(high_or_worse_miles), 1),
         "checkpoints": evaluated_points,
     }
 
@@ -481,24 +474,31 @@ def analyze_corridor_routes(
 
     weather_map = fetch_batch_hourly_weather(all_checkpoints, forecast_days=3)
 
-    evaluated_routes = [
-        evaluate_route_corridor(
+    safe_routes: list[dict[str, Any]] = []
+    for r, cps in route_checkpoint_pairs:
+        ev = evaluate_route_corridor(
             route=r,
             checkpoints=cps,
             weather_map=weather_map,
             load_weight_lbs=load_weight_lbs,
             slider_offset_hours=slider_offset_hours,
         )
-        for r, cps in route_checkpoint_pairs
-    ]
+        if isinstance(ev, dict):
+            safe_routes.append(
+                {
+                    **ev,
+                    "avg_risk_score": float(ev.get("avg_risk_score", 0.0)),
+                    "max_risk_score": int(ev.get("max_risk_score", 0)),
+                    "high_risk_miles": float(ev.get("high_risk_miles", 0.0)),
+                }
+            )
 
-    primary_route = evaluated_routes[0] if evaluated_routes else None
-    recommended_alternate = None
-    if len(evaluated_routes) > 1 and primary_route is not None:
-        alternates = evaluated_routes[1:]
-        best_alt = min(alternates, key=lambda item: item["avg_risk_score"])
-        if best_alt["avg_risk_score"] < primary_route["avg_risk_score"]:
-            recommended_alternate = best_alt
+    safe_primary = safe_routes[0] if safe_routes else None
+    safe_alt = None
+    if len(safe_routes) > 1 and safe_primary is not None:
+        best_alt = min(safe_routes[1:], key=lambda item: float(item.get("avg_risk_score", 999.0)))
+        if float(best_alt.get("avg_risk_score", 999.0)) < float(safe_primary.get("avg_risk_score", 999.0)):
+            safe_alt = best_alt
 
     return {
         "origin": origin,
@@ -507,36 +507,12 @@ def analyze_corridor_routes(
         "load_weight_lbs": float(load_weight_lbs),
         "checkpoint_interval_miles": float(checkpoint_interval_miles),
         "slider_offset_hours": int(slider_offset_hours or 0),
-        "primary_route": primary_route,
-        "recommended_alternate": recommended_alternate,
-        "routes": evaluated_routes,
+        "primary_route": safe_primary,
+        "recommended_alternate": safe_alt,
+        "routes": safe_routes,
     }
-def build_route_analysis(
-    origin: str | None = None,
-    destination: str | None = None,
-    departure_time: str | None = None,
-    load_weight_lbs: float = 35500.0,
-    checkpoint_interval_miles: float = 25.0,
-    slider_offset_hours: int = 0,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    origin_q = origin or kwargs.get("origin_query") or kwargs.get("origin_city") or ""
-    dest_q = destination or kwargs.get("destination_query") or kwargs.get("destination_city") or ""
-    weight = kwargs.get("load_weight", kwargs.get("load_weight_lbs", load_weight_lbs))
-    interval = kwargs.get(
-        "checkpoint_interval",
-        kwargs.get("checkpoint_interval_miles", checkpoint_interval_miles),
-    )
-    offset = kwargs.get("hours_offset", kwargs.get("slider_offset_hours", slider_offset_hours))
 
-    return analyze_corridor_routes(
-        origin_query=str(origin_q),
-        destination_query=str(dest_q),
-        departure_time=departure_time,
-        load_weight_lbs=float(weight),
-        checkpoint_interval_miles=float(interval),
-        slider_offset_hours=int(offset or 0),
-    )
+
 def build_route_analysis(*args: Any, **kwargs: Any) -> dict[str, Any]:
     origin_q = (
         kwargs.get("origin_str")
