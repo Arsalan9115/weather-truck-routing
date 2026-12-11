@@ -537,3 +537,49 @@ def build_route_analysis(
         checkpoint_interval_miles=float(interval),
         slider_offset_hours=int(offset or 0),
     )
+def build_route_analysis(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    origin_q = (
+        kwargs.get("origin_str")
+        or kwargs.get("origin")
+        or kwargs.get("origin_query")
+        or kwargs.get("origin_city")
+        or (args[0] if len(args) > 0 else "")
+        or ""
+    )
+    dest_q = (
+        kwargs.get("dest_str")
+        or kwargs.get("destination")
+        or kwargs.get("destination_query")
+        or kwargs.get("destination_city")
+        or (args[1] if len(args) > 1 else "")
+        or ""
+    )
+    depart = (
+        kwargs.get("depart_iso")
+        or kwargs.get("departure_time")
+        or (args[2] if len(args) > 2 else None)
+    )
+    weight = (
+        kwargs.get("load_lb")
+        if kwargs.get("load_lb") is not None
+        else kwargs.get("load_weight", kwargs.get("load_weight_lbs", 35500.0))
+    )
+    interval = (
+        kwargs.get("interval_miles")
+        if kwargs.get("interval_miles") is not None
+        else kwargs.get("checkpoint_interval", kwargs.get("checkpoint_interval_miles", 25.0))
+    )
+    offset = (
+        kwargs.get("slider_offset_hours")
+        if kwargs.get("slider_offset_hours") is not None
+        else kwargs.get("hours_offset", 0)
+    )
+
+    return analyze_corridor_routes(
+        origin_query=str(origin_q).strip(),
+        destination_query=str(dest_q).strip(),
+        departure_time=depart,
+        load_weight_lbs=float(weight),
+        checkpoint_interval_miles=float(interval),
+        slider_offset_hours=int(offset or 0),
+    )
