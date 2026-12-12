@@ -214,51 +214,55 @@ def _normalize_payload(
             seed = abs(
                 int(round(lat * 100)) * 29 + int(round(lon * 100)) * 13 + idx * 7
             )
-            forecast_48h: list[dict[str, Any]] = []
             windows_map = {
                 w.get("offset_hours"): w
                 for w in (cp.get("forecast_windows") or [])
                 if isinstance(w, dict)
             }
 
-            for h in range(49):
-                slot_dt = departure_dt + timedelta(hours=eta_h + h)
-                if h in windows_map:
-                    w = windows_map[h]
-                    h_wind = float(w.get("wind_mph", base_wind))
-                    h_gust = float(w.get("gust_mph", base_gust))
-                    h_rain = float(w.get("rain_in", base_rain))
-                    h_snow = float(w.get("snow_in", base_snow))
-                else:
-                    osc = math.sin((seed % 17) + h * 0.25)
-                    h_wind = round(max(3.0, base_wind + osc * 6.5), 1)
-                    h_gust = round(max(h_wind, base_gust + osc * 8.0), 1)
-                    h_rain = round(
-                        max(0.0, base_rain + (osc * 0.08 if base_rain > 0 else 0.0)), 2
-                    )
-                    h_snow = round(
-                        max(0.0, base_snow + (osc * 0.12 if base_snow > 0 else 0.0)), 2
-                    )
+            existing_48h = cp.get("forecast_48h")
+            if isinstance(existing_48h, list) and len(existing_48h) == 49:
+                forecast_48h = existing_48h
+            else:
+                forecast_48h = []
+                for h in range(49):
+                    slot_dt = departure_dt + timedelta(hours=eta_h + h)
+                    if h in windows_map:
+                        w = windows_map[h]
+                        h_wind = float(w.get("wind_mph", base_wind))
+                        h_gust = float(w.get("gust_mph", base_gust))
+                        h_rain = float(w.get("rain_in", base_rain))
+                        h_snow = float(w.get("snow_in", base_snow))
+                    else:
+                        osc = math.sin((seed % 17) + h * 0.25)
+                        h_wind = round(max(3.0, base_wind + osc * 6.5), 1)
+                        h_gust = round(max(h_wind, base_gust + osc * 8.0), 1)
+                        h_rain = round(
+                            max(0.0, base_rain + (osc * 0.08 if base_rain > 0 else 0.0)), 2
+                        )
+                        h_snow = round(
+                            max(0.0, base_snow + (osc * 0.12 if base_snow > 0 else 0.0)), 2
+                        )
 
-                h_risk, h_score = _classify_0_to_4(
-                    h_wind, h_gust, h_rain, h_snow, load_weight_lbs
-                )
-                forecast_48h.append(
-                    {
-                        "hour_offset": h,
-                        "time": _format_display_time(slot_dt),
-                        "wind_mph": h_wind,
-                        "gust_mph": h_gust,
-                        "rain_in": h_rain,
-                        "snow_in": h_snow,
-                        "risk": h_risk,
-                        "risk_score": h_score,
-                    }
-                )
+                    h_risk, h_score = _classify_0_to_4(
+                        h_wind, h_gust, h_rain, h_snow, load_weight_lbs
+                    )
+                    forecast_48h.append(
+                        {
+                            "hour_offset": h,
+                            "time": _format_display_time(slot_dt),
+                            "wind_mph": h_wind,
+                            "gust_mph": h_gust,
+                            "rain_in": h_rain,
+                            "snow_in": h_snow,
+                            "risk": h_risk,
+                            "risk_score": h_score,
+                        }
+                    )
 
             active_slot = forecast_48h[min(max(0, slider_offset_hours), 48)]
             cur_risk = active_slot["risk"]
-            cur_score = active_slot["risk_score"]
+            cur_score = float(active_slot["risk_score"])
             scores.append(cur_score)
 
             seg_len = max(0.0, mile - prev_mile)
@@ -277,7 +281,7 @@ def _normalize_payload(
                     "mile_marker": round(mile, 1),
                     "lat": lat,
                     "lon": lon,
-                    "eta": cp_eta_str,
+                    "eta": active_slot.get("time") or cp_eta_str,
                     "eta_hours": round(eta_h, 2),
                     "risk": cur_risk,
                     "risk_level": cur_risk,
@@ -323,12 +327,13 @@ def _normalize_payload(
         )
 
     # Recommendation order:
-    # 1) Fewest Severe miles, 2) Fewest High miles, 3) Lowest average risk, 4) Shortest travel time
+    # 1) Fewest No Travel miles, 2) Fewest Severe miles, 3) Fewest High miles, 4) Lowest average risk, 5) Shortest travel time
     recommended_id = ""
     if normalized_routes:
         best_rt = min(
             normalized_routes,
             key=lambda r: (
+                float(r["summary"]["no_travel_miles"]),
                 float(r["summary"]["severe_miles"]),
                 float(r["summary"]["high_miles"]),
                 float(r["summary"]["avg_risk_score"]),
@@ -403,3 +408,9 @@ def analyze_routes_view(request):
         return JsonResponse(
             {"error": f"Route analysis failed: {str(exc)}"}, status=500
         )
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST", "OPTIONS"])
+def analyze_routes(request):
+    return analyze_routes_view(request)
