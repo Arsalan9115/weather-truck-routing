@@ -75,7 +75,6 @@ export default function App() {
 
   const routes = useMemo(() => {
     const raw = Array.isArray(result?.routes) ? result.routes : [];
-    // Sort recommended route first for immediate clarity
     return [...raw].sort((a, b) => {
       if (a?.recommended && !b?.recommended) return -1;
       if (!a?.recommended && b?.recommended) return 1;
@@ -208,7 +207,6 @@ export default function App() {
     group.clearLayers();
     const bounds = [];
 
-    // Draw all 3 routes (non-active routes subdued, active route highlighted)
     routes.forEach((rt) => {
       const coords = Array.isArray(rt.geometry)
         ? rt.geometry
@@ -239,7 +237,6 @@ export default function App() {
         ? activeRoute.checkpoints
         : [];
 
-      // Weather heatmap corridor band along checkpoints
       for (let i = 0; i < cps.length - 1; i += 1) {
         const a = cps[i];
         const b = cps[i + 1];
@@ -280,7 +277,6 @@ export default function App() {
         ).addTo(group);
       }
 
-      // Checkpoint markers
       cps.forEach((cp, idx) => {
         if (typeof cp?.lat !== "number" || typeof cp?.lon !== "number") return;
         const m = getCheckpointAtOffset(cp, hourOffset);
@@ -314,6 +310,7 @@ export default function App() {
     if (bounds.length > 1) {
       map.fitBounds(bounds, { padding: [30, 30] });
     }
+    setTimeout(() => map.invalidateSize(), 100);
   }, [routes, activeRoute, hourOffset, selectedCheckpointIdx, intervalMiles]);
 
   const hourlyRows = useMemo(() => {
@@ -336,7 +333,6 @@ export default function App() {
       </header>
 
       <div style={{ display: "grid", gridTemplateColumns: "330px 1fr", gap: "16px", padding: "16px" }}>
-        {/* Left Sidebar: Inputs & 3 Route Options */}
         <aside style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           <form onSubmit={handleAnalyze} style={{ background: "#fff", padding: "14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "10px" }}>
             <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
@@ -383,7 +379,7 @@ export default function App() {
             <div style={{ background: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: "10px", padding: "10px 12px", fontSize: "0.82rem" }}>
               <strong>Recommended: {recommendedRoute.name || recommendedRoute.label}</strong>
               <div style={{ marginTop: "3px", color: "#065f46" }}>
-                Severe: {recommendedRoute.summary?.severe_miles ?? 0} mi · High:{" "}
+                No Travel: {recommendedRoute.summary?.no_travel_miles ?? 0} mi · Severe: {recommendedRoute.summary?.severe_miles ?? 0} mi · High:{" "}
                 {recommendedRoute.summary?.high_miles ?? 0} mi · Avg Risk:{" "}
                 {recommendedRoute.summary?.avg_risk_score ?? recommendedRoute.avg_risk_score}/4.0 ·{" "}
                 {formatDuration(recommendedRoute.duration_hours)}
@@ -433,7 +429,6 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Right Main Area: Slider, Heatmap Map, Checkpoint ETA & Forecast Table */}
         <main style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           <div style={{ background: "#fff", padding: "12px 16px", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
