@@ -1,169 +1,245 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
-import "./styles.css";
+import "leaflet/dist/leaflet.css";
 
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/routes/analyze/";
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL ||
+  "https://weather-truck-routing-jvg0.onrender.com";
 
 const RISK_COLOR = {
   Low: "#16a34a",
   Moderate: "#eab308",
   High: "#f97316",
   Severe: "#dc2626",
-  "No Travel": "#0f172a",
+  "No Travel": "#111827",
 };
 
-function formatLocalInput(dateObj) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(
-    dateObj.getDate()
-  )}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
+function defaultDepartureLocal() {
+  const now = new Date();
+  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  return now.toISOString().slice(0, 16);
+}
+
+function formatDuration(hoursVal) {
+  const h = Number(hoursVal || 0);
+  const totalMins = Math.max(0, Math.round(h * 60));
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return `${hrs}h ${mins}m`;
+}
+
+function getCheckpointAtOffset(cp, hourOffset) {
+  const list = Array.isArray(cp?.forecast_48h) ? cp.forecast_48h : [];
+  if (list.length > 0) {
+    const idx = Math.max(0, Math.min(Number(hourOffset || 0), list.length - 1));
+    const slot = list[idx];
+    return {
+      time: slot.time || cp.eta || "",
+      risk: slot.risk || cp.risk || "Low",
+      riskScore:
+        typeof slot.risk_score === "number" ? slot.risk_score : cp.risk_score ?? 0.2,
+      wind: slot.wind_mph ?? cp.weather?.wind_mph ?? cp.wind_mph ?? 0,
+      gust: slot.gust_mph ?? cp.weather?.gust_mph ?? cp.gust_mph ?? 0,
+      rain: slot.rain_in ?? cp.weather?.rain_in ?? cp.rain_in ?? 0,
+      snow: slot.snow_in ?? cp.weather?.snow_in ?? cp.snow_in ?? 0,
+    };
+  }
+  return {
+    time: cp?.eta || "",
+    risk: cp?.risk || cp?.risk_level || "Low",
+    riskScore: typeof cp?.risk_score === "number" ? cp.risk_score : 0.2,
+    wind: cp?.weather?.wind_mph ?? cp?.wind_mph ?? 0,
+    gust: cp?.weather?.gust_mph ?? cp?.gust_mph ?? 0,
+    rain: cp?.weather?.rain_in ?? cp?.rain_in ?? 0,
+    snow: cp?.weather?.snow_in ?? cp?.snow_in ?? 0,
+  };
 }
 
 export default function App() {
   const [origin, setOrigin] = useState("Denver, CO");
   const [destination, setDestination] = useState("Salt Lake City, UT");
-  const [departureTime, setDepartureTime] = useState(() =>
-    formatLocalInput(new Date(Date.now() + 3600 * 1000))
-  );
-  const [loadWeight, setLoadWeight] = useState("24000");
-  const [intervalMiles, setIntervalMiles] = useState("25");
+  const [departureTime, setDepartureTime] = useState(defaultDepartureLocal);
+  const [loadWeight, setLoadWeight] = useState(45000);
+  const [intervalMiles, setIntervalMiles] = useState(25);
   const [hourOffset, setHourOffset] = useState(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [analysis, setAnalysis] = useState(null);
+  const [result, setResult] = useState(null);
   const [selectedRouteId, setSelectedRouteId] = useState("");
-  const [selectedCheckpoint, setSelectedCheckpoint] = useState(null);
+  const [selectedCheckpointIdx, setSelectedCheckpointIdx] = useState(0);
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
-  const layerGroupRef = useRef(null);
+  const overlayGroupRef = useRef(null);
 
-  useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
-    const map = L.map(mapContainerRef.current).setView([39.8, -104.9], 6);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap contributors",
-    }).addTo(map);
-    const group = L.layerGroup().addTo(map);
-    mapInstanceRef.current = map;
-    layerGroupRef.current = group;
-  }, []);
+  const routes = useMemo(() => {
+    const raw = Array.isArray(result?.routes) ? result.routes : [];
+    // Sort recommended route first for immediate clarity
+    return [...raw].sort((a, b) => {
+      if (a?.recommended && !b?.recommended) return -1;
+      if (!a?.recommended && b?.recommended) return 1;
+      return (a?.route_index ?? 0) - (b?.route_index ?? 0);
+    });
+  }, [result]);
 
-  const routes = Array.isArray(analysis?.routes)
-    ? analysis.routes.filter(Boolean)
-    : [];
-
-  const getRouteKey = (rt, idx = 0) => rt?.id ?? rt?.route_index ?? idx;
-
-  const activeRoute =
-    routes.find((r, idx) => getRouteKey(r, idx) === selectedRouteId) ||
-    routes[0] ||
-    null;
-
-  const getCheckpointMile = (cp) => cp?.mile ?? cp?.mile_marker ?? 0;
-
-  useEffect(() => {
-    const cps = Array.isArray(activeRoute?.checkpoints)
-      ? activeRoute.checkpoints.filter(Boolean)
-      : [];
-    if (!cps.length) {
-      setSelectedCheckpoint(null);
-      return;
-    }
-    const stillExists = cps.find(
-      (cp) => getCheckpointMile(cp) === getCheckpointMile(selectedCheckpoint)
+  const activeRoute = useMemo(() => {
+    if (!routes.length) return null;
+    return (
+      routes.find((r) => r.id === selectedRouteId) ||
+      routes.find((r) => r.recommended) ||
+      routes[0]
     );
-    setSelectedCheckpoint(stillExists || cps[0] || null);
-  }, [activeRoute]);
+  }, [routes, selectedRouteId]);
 
-  function getCheckpointAtOffset(cp, offset) {
-    if (!cp) return null;
-    const baseWeather = cp.weather || {};
-    const baseRisk = cp.risk || cp.risk_level || "Low";
-    const baseWind = cp.wind_mph ?? baseWeather.wind_mph ?? 0;
-    const baseGust = cp.gust_mph ?? baseWeather.gust_mph ?? baseWind;
-    const baseRain = cp.rain_in ?? baseWeather.rain_in ?? 0;
-    const baseSnow = cp.snow_in ?? baseWeather.snow_in ?? 0;
-    const baseTime = cp.eta || cp.time || "";
+  const recommendedRoute = useMemo(
+    () => routes.find((r) => r.recommended) || routes[0] || null,
+    [routes]
+  );
 
-    if (offset === 0) {
-      return {
-        risk: baseRisk,
-        wind_mph: baseWind,
-        gust_mph: baseGust,
-        rain_in: baseRain,
-        snow_in: baseSnow,
-        time: baseTime,
+  const checkpoints = useMemo(
+    () => (Array.isArray(activeRoute?.checkpoints) ? activeRoute.checkpoints : []),
+    [activeRoute]
+  );
+
+  const activeCheckpoint =
+    checkpoints[selectedCheckpointIdx] || checkpoints[0] || null;
+
+  const activeMetrics = useMemo(
+    () => getCheckpointAtOffset(activeCheckpoint, hourOffset),
+    [activeCheckpoint, hourOffset]
+  );
+
+  const dynamicRouteSummary = useMemo(() => {
+    if (!activeRoute) return null;
+    if (!checkpoints.length) {
+      return activeRoute.summary || {
+        avg_risk_score: activeRoute.avg_risk_score ?? 0,
+        severe_miles: 0,
+        high_miles: 0,
+        no_travel_miles: 0,
       };
     }
+    let severeMi = 0;
+    let highMi = 0;
+    let noTravelMi = 0;
+    let sumScore = 0;
+    let prevMi = 0;
 
-    const slots = Array.isArray(cp.forecast_48h) ? cp.forecast_48h : [];
-    const slot = slots[offset];
-    if (!slot) {
-      return {
-        risk: baseRisk,
-        wind_mph: baseWind,
-        gust_mph: baseGust,
-        rain_in: baseRain,
-        snow_in: baseSnow,
-        time: baseTime,
-      };
-    }
+    checkpoints.forEach((cp, i) => {
+      const m = getCheckpointAtOffset(cp, hourOffset);
+      sumScore += Number(m.riskScore ?? 0);
+      const curMi = Number(cp.mile ?? cp.mile_marker ?? i * intervalMiles);
+      const seg = Math.max(0, curMi - prevMi);
+      if (m.risk === "Severe") severeMi += seg;
+      else if (m.risk === "High") highMi += seg;
+      else if (m.risk === "No Travel") noTravelMi += seg;
+      prevMi = curMi;
+    });
 
     return {
-      risk: slot.risk || slot.risk_level || baseRisk,
-      wind_mph: slot.wind_mph ?? baseWind,
-      gust_mph: slot.gust_mph ?? slot.wind_mph ?? baseGust,
-      rain_in: slot.rain_in ?? baseRain,
-      snow_in: slot.snow_in ?? baseSnow,
-      time: slot.time || baseTime,
+      avg_risk_score: Number((sumScore / checkpoints.length).toFixed(2)),
+      severe_miles: Number(severeMi.toFixed(1)),
+      high_miles: Number(highMi.toFixed(1)),
+      no_travel_miles: Number(noTravelMi.toFixed(1)),
     };
+  }, [activeRoute, checkpoints, hourOffset, intervalMiles]);
+
+  async function handleAnalyze(e) {
+    if (e) e.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      const isoDeparture = departureTime
+        ? new Date(departureTime).toISOString()
+        : new Date().toISOString();
+
+      const resp = await fetch(`${API_BASE}/api/routes/analyze/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: origin.trim(),
+          destination: destination.trim(),
+          departure_time: isoDeparture,
+          load_weight: Number(loadWeight),
+          interval_miles: Number(intervalMiles),
+          slider_offset_hours: Number(hourOffset),
+        }),
+      });
+
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error || "Failed to analyze routes.");
+      }
+
+      setResult(data);
+      const rec =
+        (data.routes || []).find((r) => r.recommended) ||
+        (data.routes && data.routes[0]);
+      setSelectedRouteId(rec?.id || "");
+      setSelectedCheckpointIdx(0);
+    } catch (err) {
+      setError(err.message || "Network error while analyzing routes.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
+    handleAnalyze();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    const map = L.map(mapContainerRef.current).setView([39.7392, -104.9903], 6);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+    overlayGroupRef.current = L.layerGroup().addTo(map);
+    mapInstanceRef.current = map;
+  }, []);
+
+  useEffect(() => {
     const map = mapInstanceRef.current;
-    const group = layerGroupRef.current;
+    const group = overlayGroupRef.current;
     if (!map || !group) return;
 
     group.clearLayers();
-    if (!analysis || !routes.length) return;
-
     const bounds = [];
-    const activeId = activeRoute ? getRouteKey(activeRoute, 0) : null;
 
-    routes.forEach((rt, idx) => {
-      const rtId = getRouteKey(rt, idx);
-      const isSelected = activeRoute && rtId === activeId;
-      const geom = Array.isArray(rt?.geometry)
+    // Draw all 3 routes (non-active routes subdued, active route highlighted)
+    routes.forEach((rt) => {
+      const coords = Array.isArray(rt.geometry)
         ? rt.geometry
-        : Array.isArray(rt?.coordinates)
+        : Array.isArray(rt.coordinates)
         ? rt.coordinates
         : [];
+      if (!coords.length) return;
+      coords.forEach((pt) => bounds.push(pt));
 
-      if (geom.length > 0) {
-        const line = L.polyline(geom, {
-          color: isSelected ? "#1d4ed8" : "#94a3b8",
-          weight: isSelected ? 4 : 3,
-          opacity: isSelected ? 0.55 : 0.35,
-          dashArray: isSelected ? undefined : "6 6",
-        });
-        line.on("click", () => setSelectedRouteId(rtId));
-        line.addTo(group);
-        geom.forEach(([lat, lon]) => {
-          if (typeof lat === "number" && typeof lon === "number") {
-            bounds.push([lat, lon]);
-          }
-        });
-      }
+      const isActive = activeRoute && rt.id === activeRoute.id;
+      L.polyline(coords, {
+        color: isActive ? "#1d4ed8" : "#94a3b8",
+        weight: isActive ? 5 : 3,
+        opacity: isActive ? 0.9 : 0.45,
+        dashArray: isActive ? null : "6 6",
+      })
+        .bindPopup(
+          `<strong>${rt.name || rt.label}</strong><br/>` +
+            `${rt.distance_miles} mi · ${formatDuration(rt.duration_hours)}<br/>` +
+            `Avg Risk: ${rt.summary?.avg_risk_score ?? rt.avg_risk_score} / 4.0` +
+            (rt.recommended ? "<br/><em>Recommended Route</em>" : "")
+        )
+        .addTo(group);
     });
 
     if (activeRoute) {
       const cps = Array.isArray(activeRoute.checkpoints)
-        ? activeRoute.checkpoints.filter(Boolean)
+        ? activeRoute.checkpoints
         : [];
 
+      // Weather heatmap corridor band along checkpoints
       for (let i = 0; i < cps.length - 1; i += 1) {
         const a = cps[i];
         const b = cps[i + 1];
@@ -176,333 +252,312 @@ export default function App() {
           continue;
         }
         const mA = getCheckpointAtOffset(a, hourOffset);
-        const segColor = RISK_COLOR[mA?.risk] || "#2563eb";
+        const heatColor = RISK_COLOR[mA.risk] || "#16a34a";
+
         L.polyline(
           [
             [a.lat, a.lon],
             [b.lat, b.lon],
           ],
           {
-            color: segColor,
-            weight: 7,
-            opacity: 0.9,
+            color: heatColor,
+            weight: 26,
+            opacity: 0.25,
+            lineCap: "round",
+          }
+        ).addTo(group);
+
+        L.polyline(
+          [
+            [a.lat, a.lon],
+            [b.lat, b.lon],
+          ],
+          {
+            color: heatColor,
+            weight: 6,
+            opacity: 0.92,
           }
         ).addTo(group);
       }
 
-      cps.forEach((cp) => {
+      // Checkpoint markers
+      cps.forEach((cp, idx) => {
         if (typeof cp?.lat !== "number" || typeof cp?.lon !== "number") return;
         const m = getCheckpointAtOffset(cp, hourOffset);
-        const color = RISK_COLOR[m?.risk] || "#2563eb";
-        const cpMile = getCheckpointMile(cp);
-        const isPicked =
-          selectedCheckpoint && getCheckpointMile(selectedCheckpoint) === cpMile;
-
-        L.circleMarker([cp.lat, cp.lon], {
-          radius: isPicked ? 18 : 14,
-          stroke: false,
-          fillColor: color,
-          fillOpacity: 0.22,
-        }).addTo(group);
+        const color = RISK_COLOR[m.risk] || "#16a34a";
+        const isSelected = idx === selectedCheckpointIdx;
 
         const marker = L.circleMarker([cp.lat, cp.lon], {
-          radius: isPicked ? 8 : 6,
-          color: "#0f172a",
-          weight: isPicked ? 2.5 : 1.5,
+          radius: isSelected ? 9 : 6.5,
           fillColor: color,
+          color: isSelected ? "#0f172a" : "#ffffff",
+          weight: isSelected ? 3 : 1.5,
+          opacity: 1,
           fillOpacity: 0.95,
-        });
-        marker.bindTooltip(
-          `Mile ${cpMile} | +${hourOffset}h: ${m?.risk || "Low"}`
-        );
-        marker.on("click", () => setSelectedCheckpoint(cp));
-        marker.addTo(group);
+        })
+          .bindPopup(
+            `<strong>Mile ${cp.mile ?? cp.mile_marker ?? idx * intervalMiles}</strong><br/>` +
+              `ETA: ${m.time || "—"}<br/>` +
+              `Risk: <strong>${m.risk}</strong> (${m.riskScore}/4.0)<br/>` +
+              `Wind: ${m.wind} mph (Gust ${m.gust})<br/>` +
+              `Rain: ${m.rain} in/hr · Snow: ${m.snow} in/hr`
+          )
+          .on("click", () => setSelectedCheckpointIdx(idx))
+          .addTo(group);
+
+        if (isSelected) {
+          marker.bringToFront();
+        }
       });
     }
 
-    if (bounds.length > 0) {
+    if (bounds.length > 1) {
       map.fitBounds(bounds, { padding: [30, 30] });
     }
-  }, [analysis, activeRoute, selectedCheckpoint, hourOffset]);
+  }, [routes, activeRoute, hourOffset, selectedCheckpointIdx, intervalMiles]);
 
-  async function handleAnalyze(e) {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-    try {
-      const isoDepart = new Date(departureTime).toISOString();
-      const res = await fetch(API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin,
-          destination,
-          departure_time: isoDepart,
-          load_weight: Number(loadWeight),
-          interval_miles: Number(intervalMiles),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Route analysis request failed.");
-      }
-      setAnalysis(data);
-      setHourOffset(0);
-      const firstId =
-        data?.recommended_route_id ??
-        data?.routes?.[0]?.id ??
-        data?.routes?.[0]?.route_index ??
-        "";
-      setSelectedRouteId(firstId);
-    } catch (err) {
-      setError(err.message || "Unable to connect to backend.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  const activeMetrics = getCheckpointAtOffset(selectedCheckpoint, hourOffset);
-  const activeRouteKey = activeRoute ? getRouteKey(activeRoute, 0) : 0;
-
-  const forecastRows =
-    Array.isArray(selectedCheckpoint?.forecast_48h) &&
-    selectedCheckpoint.forecast_48h.length > 0
-      ? selectedCheckpoint.forecast_48h.filter((_, i) => i % 3 === 0)
-      : Array.isArray(selectedCheckpoint?.forecast_windows)
-      ? selectedCheckpoint.forecast_windows
+  const hourlyRows = useMemo(() => {
+    if (!activeCheckpoint) return [];
+    const list = Array.isArray(activeCheckpoint.forecast_48h)
+      ? activeCheckpoint.forecast_48h
       : [];
+    const baseHour = Number(hourOffset || 0);
+    return [0, 3, 6, 9, 12].map((step) => {
+      const idx = Math.max(0, Math.min(baseHour + step, list.length - 1));
+      return { step: baseHour + step, data: list[idx] || null };
+    });
+  }, [activeCheckpoint, hourOffset]);
 
   return (
-    <div>
-      <header className="topbar">
-        <h1>Corridor Weather &amp; Load Route Planner</h1>
-        <span>Dispatch Route &amp; Checkpoint Forecast</span>
+    <div style={{ fontFamily: "system-ui, sans-serif", minHeight: "100vh", background: "#f8fafc", color: "#0f172a" }}>
+      <header style={{ background: "#0f172a", color: "#fff", padding: "14px 24px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h1 style={{ margin: 0, fontSize: "1.15rem" }}>Corridor Weather &amp; Load Route Planner</h1>
+        <span style={{ fontSize: "0.85rem", color: "#cbd5e1" }}>0–4 Risk Scale · 3 Corridor Options · 48h Heatmap</span>
       </header>
 
-      <main className="workspace">
-        <section className="panel">
-          <form
-            onSubmit={handleAnalyze}
-            style={{ display: "flex", flexDirection: "column", gap: "10px" }}
-          >
-            <div className="field">
-              <label htmlFor="origin">Origin</label>
-              <input
-                id="origin"
-                value={origin}
-                onChange={(e) => setOrigin(e.target.value)}
-                required
-              />
-            </div>
+      <div style={{ display: "grid", gridTemplateColumns: "330px 1fr", gap: "16px", padding: "16px" }}>
+        {/* Left Sidebar: Inputs & 3 Route Options */}
+        <aside style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <form onSubmit={handleAnalyze} style={{ background: "#fff", padding: "14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "10px" }}>
+            <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Origin
+              <input value={origin} onChange={(e) => setOrigin(e.target.value)} required style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
+            </label>
 
-            <div className="field">
-              <label htmlFor="destination">Destination</label>
-              <input
-                id="destination"
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-                required
-              />
-            </div>
+            <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Destination
+              <input value={destination} onChange={(e) => setDestination(e.target.value)} required style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
+            </label>
 
-            <div className="field">
-              <label htmlFor="departure">Departure Time</label>
-              <input
-                id="departure"
-                type="datetime-local"
-                value={departureTime}
-                onChange={(e) => setDepartureTime(e.target.value)}
-                required
-              />
-            </div>
+            <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Departure Time
+              <input type="datetime-local" value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
+            </label>
 
-            <div className="field">
-              <label htmlFor="load">Load Weight (lbs)</label>
-              <input
-                id="load"
-                type="number"
-                min="0"
-                step="500"
-                value={loadWeight}
-                onChange={(e) => setLoadWeight(e.target.value)}
-                required
-              />
-            </div>
+            <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Load Weight (lbs)
+              <input type="number" min={0} max={120000} step={500} value={loadWeight} onChange={(e) => setLoadWeight(e.target.value)} style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
+            </label>
 
-            <div className="field">
-              <label htmlFor="interval">Checkpoint Interval (miles)</label>
-              <select
-                id="interval"
-                value={intervalMiles}
-                onChange={(e) => setIntervalMiles(e.target.value)}
-              >
-                <option value="10">Every 10 miles</option>
-                <option value="25">Every 25 miles</option>
-                <option value="50">Every 50 miles</option>
+            <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Checkpoint Interval (miles)
+              <select value={intervalMiles} onChange={(e) => setIntervalMiles(Number(e.target.value))} style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
+                <option value={10}>Every 10 miles</option>
+                <option value={25}>Every 25 miles</option>
+                <option value={50}>Every 50 miles</option>
               </select>
-            </div>
+            </label>
 
-            <button type="submit" className="btn-primary" disabled={loading}>
+            <button type="submit" disabled={loading} style={{ background: "#0f172a", color: "#fff", padding: "10px", border: "none", borderRadius: "7px", fontWeight: 600, cursor: "pointer" }}>
               {loading ? "Analyzing Corridor..." : "Analyze Routes"}
             </button>
+
+            {error && (
+              <div style={{ background: "#fef2f2", color: "#b91c1c", padding: "8px 10px", borderRadius: "6px", fontSize: "0.82rem" }}>
+                {error}
+              </div>
+            )}
           </form>
 
-          {error && <div className="error-box">{error}</div>}
-
-          {routes.length > 0 && (
-            <div className="route-list">
-              {routes.map((rt, idx) => {
-                const rtId = getRouteKey(rt, idx);
-                const isActive = activeRoute && rtId === activeRouteKey;
-                const summary = rt?.summary || {};
-                const avgScore =
-                  rt?.avg_risk_score ?? summary?.avg_risk_score ?? 0;
-                const severeMiles = summary?.severe_miles ?? 0;
-                const highMiles =
-                  summary?.high_miles ?? rt?.high_risk_miles ?? 0;
-                const noTravelMiles = summary?.no_travel_miles ?? 0;
-                const durationMin =
-                  rt?.duration_minutes ??
-                  Math.round((rt?.duration_hours || 0) * 60);
-
-                return (
-                  <div
-                    key={rtId}
-                    className={`route-card ${isActive ? "active" : ""}`}
-                    onClick={() => setSelectedRouteId(rtId)}
-                  >
-                    <div className="route-head">
-                      <span>{rt?.name || rt?.label || `Route ${idx + 1}`}</span>
-                      {rt?.recommended && (
-                        <span className="badge-rec">Recommended</span>
-                      )}
-                    </div>
-                    <div className="route-meta">
-                      {rt?.distance_miles ?? 0} mi ·{" "}
-                      {Math.round(durationMin / 60)}h {durationMin % 60}m · Avg
-                      Score: {avgScore}
-                    </div>
-                    <div className="route-meta">
-                      Severe: {severeMiles} mi · High: {highMiles} mi · No
-                      Travel: {noTravelMiles} mi
-                    </div>
-                  </div>
-                );
-              })}
+          {recommendedRoute && (
+            <div style={{ background: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: "10px", padding: "10px 12px", fontSize: "0.82rem" }}>
+              <strong>Recommended: {recommendedRoute.name || recommendedRoute.label}</strong>
+              <div style={{ marginTop: "3px", color: "#065f46" }}>
+                Severe: {recommendedRoute.summary?.severe_miles ?? 0} mi · High:{" "}
+                {recommendedRoute.summary?.high_miles ?? 0} mi · Avg Risk:{" "}
+                {recommendedRoute.summary?.avg_risk_score ?? recommendedRoute.avg_risk_score}/4.0 ·{" "}
+                {formatDuration(recommendedRoute.duration_hours)}
+              </div>
             </div>
           )}
-        </section>
 
-        <section className="right-col">
-          <div className="slider-bar">
-            <div className="slider-top">
-              <span>0–48 Hour Corridor Forecast Slider: +{hourOffset}h</span>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {routes.map((rt) => {
+              const isSelected = activeRoute && rt.id === activeRoute.id;
+              const avgVal = rt.summary?.avg_risk_score ?? rt.avg_risk_score ?? 0;
+              return (
+                <div
+                  key={rt.id}
+                  onClick={() => {
+                    setSelectedRouteId(rt.id);
+                    setSelectedCheckpointIdx(0);
+                  }}
+                  style={{
+                    background: isSelected ? "#eff6ff" : "#fff",
+                    border: isSelected ? "2px solid #2563eb" : "1px solid #e2e8f0",
+                    borderRadius: "10px",
+                    padding: "11px 12px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                    <strong style={{ fontSize: "0.95rem" }}>{rt.name || rt.label}</strong>
+                    {rt.recommended && (
+                      <span style={{ background: "#16a34a", color: "#fff", fontSize: "0.72rem", fontWeight: 700, padding: "2px 8px", borderRadius: "999px" }}>
+                        Recommended
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "0.82rem", color: "#334155", marginTop: "4px" }}>
+                    {rt.distance_miles} mi · {formatDuration(rt.duration_hours)} · Avg Score:{" "}
+                    <strong>{avgVal}</strong> / 4.0
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: "#64748b", marginTop: "3px" }}>
+                    Severe: {rt.summary?.severe_miles ?? 0} mi · High:{" "}
+                    {rt.summary?.high_miles ?? 0} mi · No Travel:{" "}
+                    {rt.summary?.no_travel_miles ?? 0} mi
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* Right Main Area: Slider, Heatmap Map, Checkpoint ETA & Forecast Table */}
+        <main style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div style={{ background: "#fff", padding: "12px 16px", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+              <div>
+                <strong>0–48 Hour Corridor Forecast Slider: +{hourOffset}h</strong>
+                <div style={{ display: "flex", gap: "12px", fontSize: "0.78rem", marginTop: "4px" }}>
+                  {Object.entries(RISK_COLOR).map(([lvl, hex]) => (
+                    <span key={lvl} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      <span style={{ width: "9px", height: "9px", borderRadius: "50%", background: hex, display: "inline-block" }} />
+                      {lvl}
+                    </span>
+                  ))}
+                </div>
+              </div>
               <input
                 type="range"
-                min="0"
-                max="48"
-                step="1"
+                min={0}
+                max={48}
+                step={1}
                 value={hourOffset}
                 onChange={(e) => setHourOffset(Number(e.target.value))}
                 style={{ width: "260px" }}
               />
             </div>
-            <div className="legend-row">
-              {Object.entries(RISK_COLOR).map(([label, hex]) => (
-                <span key={label} className="legend-item">
-                  <span
-                    className="legend-dot"
-                    style={{ backgroundColor: hex }}
-                  />
-                  {label}
-                </span>
-              ))}
-            </div>
+
+            {activeRoute && dynamicRouteSummary && (
+              <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid #f1f5f9", fontSize: "0.82rem", color: "#334155", display: "flex", gap: "18px", flexWrap: "wrap" }}>
+                <span><strong>Selected:</strong> {activeRoute.name || activeRoute.label}</span>
+                <span><strong>Avg Risk (@ +{hourOffset}h):</strong> {dynamicRouteSummary.avg_risk_score} / 4.0</span>
+                <span><strong>Severe Miles:</strong> {dynamicRouteSummary.severe_miles} mi</span>
+                <span><strong>High Miles:</strong> {dynamicRouteSummary.high_miles} mi</span>
+                <span><strong>No Travel Miles:</strong> {dynamicRouteSummary.no_travel_miles} mi</span>
+              </div>
+            )}
           </div>
 
-          <div ref={mapContainerRef} className="map-box" />
+          <div
+            ref={mapContainerRef}
+            style={{ width: "100%", height: "390px", borderRadius: "10px", border: "1px solid #cbd5e1", overflow: "hidden" }}
+          />
 
-          {selectedCheckpoint && activeMetrics && (
-            <div className="detail-card">
-              <h2>
-                Checkpoint at Mile {getCheckpointMile(selectedCheckpoint)} (
-                {activeRoute?.name || activeRoute?.label || "Route"})
-              </h2>
+          {activeCheckpoint && (
+            <div style={{ background: "#fff", padding: "14px 16px", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+                <h2 style={{ margin: 0, fontSize: "1rem" }}>
+                  Checkpoint at Mile {activeCheckpoint.mile ?? activeCheckpoint.mile_marker ?? 0} ({activeRoute?.name || activeRoute?.label})
+                </h2>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  {checkpoints.map((cp, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setSelectedCheckpointIdx(idx)}
+                      style={{
+                        padding: "4px 8px",
+                        fontSize: "0.75rem",
+                        borderRadius: "6px",
+                        border: idx === selectedCheckpointIdx ? "1.5px solid #0f172a" : "1px solid #cbd5e1",
+                        background: idx === selectedCheckpointIdx ? "#0f172a" : "#f8fafc",
+                        color: idx === selectedCheckpointIdx ? "#fff" : "#0f172a",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Mi {cp.mile ?? cp.mile_marker ?? idx * intervalMiles}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-              <div className="metrics-grid">
-                <div className="metric-item">
-                  <small>ETA / Forecast Time</small>
-                  <strong>
-                    {hourOffset === 0 && selectedCheckpoint.eta
-                      ? new Date(selectedCheckpoint.eta).toLocaleString()
-                      : String(activeMetrics.time || "").replace("T", " ") +
-                        " UTC"}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "10px", marginBottom: "14px" }}>
+                <div style={{ background: "#f8fafc", padding: "10px", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.75rem", color: "#64748b" }}>ETA / Forecast Time</div>
+                  <strong style={{ fontSize: "0.88rem" }}>{activeMetrics.time || "—"}</strong>
+                </div>
+                <div style={{ background: "#f8fafc", padding: "10px", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.75rem", color: "#64748b" }}>Risk Level &amp; Score</div>
+                  <strong style={{ fontSize: "0.92rem", color: RISK_COLOR[activeMetrics.risk] || "#0f172a" }}>
+                    {activeMetrics.risk} ({activeMetrics.riskScore}/4.0)
                   </strong>
                 </div>
-                <div className="metric-item">
-                  <small>Risk Level (+{hourOffset}h)</small>
-                  <span className={`risk-pill risk-${activeMetrics.risk}`}>
-                    {activeMetrics.risk}
-                  </span>
-                </div>
-                <div className="metric-item">
-                  <small>Wind / Gust</small>
-                  <strong>
-                    {activeMetrics.wind_mph} / {activeMetrics.gust_mph} mph
+                <div style={{ background: "#f8fafc", padding: "10px", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.75rem", color: "#64748b" }}>Wind / Gust</div>
+                  <strong style={{ fontSize: "0.92rem" }}>
+                    {activeMetrics.wind} / {activeMetrics.gust} mph
                   </strong>
                 </div>
-                <div className="metric-item">
-                  <small>Rain / Snow</small>
-                  <strong>
-                    {activeMetrics.rain_in} in / {activeMetrics.snow_in} in
+                <div style={{ background: "#f8fafc", padding: "10px", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.75rem", color: "#64748b" }}>Rain / Snow</div>
+                  <strong style={{ fontSize: "0.92rem" }}>
+                    {activeMetrics.rain} in/hr / {activeMetrics.snow} in/hr
                   </strong>
                 </div>
               </div>
 
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Hour</th>
-                      <th>Time (UTC)</th>
-                      <th>Wind (mph)</th>
-                      <th>Rain (in/hr)</th>
-                      <th>Snow (in/hr)</th>
-                      <th>Risk</th>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.84rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                    <th style={{ padding: "8px 6px" }}>Offset</th>
+                    <th style={{ padding: "8px 6px" }}>ETA / Date-Time</th>
+                    <th style={{ padding: "8px 6px" }}>Wind (mph)</th>
+                    <th style={{ padding: "8px 6px" }}>Rain (in/hr)</th>
+                    <th style={{ padding: "8px 6px" }}>Snow (in/hr)</th>
+                    <th style={{ padding: "8px 6px" }}>Risk (0–4)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {hourlyRows.map(({ step, data }) => (
+                    <tr key={step} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ padding: "7px 6px" }}>+{step}h</td>
+                      <td style={{ padding: "7px 6px" }}>{data?.time || "—"}</td>
+                      <td style={{ padding: "7px 6px" }}>{data?.wind_mph ?? "—"}</td>
+                      <td style={{ padding: "7px 6px" }}>{data?.rain_in ?? "—"}</td>
+                      <td style={{ padding: "7px 6px" }}>{data?.snow_in ?? "—"}</td>
+                      <td style={{ padding: "7px 6px", fontWeight: 600, color: RISK_COLOR[data?.risk] || "#0f172a" }}>
+                        {data?.risk ?? "Low"} ({data?.risk_score ?? 0.2})
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {forecastRows.map((row, rIdx) => {
-                      const hr =
-                        row?.hour_offset ?? row?.offset_hours ?? rIdx * 3;
-                      const hrTime =
-                        row?.time ||
-                        (selectedCheckpoint.eta
-                          ? new Date(
-                              new Date(selectedCheckpoint.eta).getTime() +
-                                hr * 3600 * 1000
-                            )
-                              .toISOString()
-                              .slice(0, 16)
-                          : `+${hr}h`);
-                      return (
-                        <tr key={hr}>
-                          <td>+{hr}h</td>
-                          <td>{String(hrTime).replace("T", " ")}</td>
-                          <td>{row?.wind_mph ?? 0}</td>
-                          <td>{row?.rain_in ?? 0}</td>
-                          <td>{row?.snow_in ?? 0}</td>
-                          <td>{row?.risk || row?.risk_level || "Low"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </section>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }
