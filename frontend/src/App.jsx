@@ -321,12 +321,12 @@ export default function App() {
 
   return (
     <div style={{ fontFamily: "system-ui, sans-serif", minHeight: "100vh", background: "#f8fafc", color: "#0f172a" }}>
-      <header style={{ background: "#0f172a", color: "#fff", padding: "14px 24px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <header className="topbar" style={{ background: "#0f172a", color: "#fff", padding: "14px 24px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <h1 style={{ margin: 0, fontSize: "1.15rem" }}>Corridor Weather &amp; Load Route Planner</h1>
         <span style={{ fontSize: "0.85rem", color: "#cbd5e1" }}>0–4 Risk Scale · 3 Corridor Options · 48h Heatmap</span>
       </header>
 
-      <div style={{ display: "grid", gridTemplateColumns: "330px 1fr", gap: "16px", padding: "16px" }}>
+      <div className="layout" style={{ display: "grid", gridTemplateColumns: "330px 1fr", gap: "16px", padding: "16px" }}>
         <aside style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           <form onSubmit={handleAnalyze} style={{ background: "#fff", padding: "14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "10px" }}>
             <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
@@ -363,7 +363,7 @@ export default function App() {
             </button>
 
             {error && (
-              <div style={{ background: "#fef2f2", color: "#b91c1c", padding: "8px 10px", borderRadius: "6px", fontSize: "0.82rem" }}>
+              <div style={{ background: "#fef2f2", color: "#b91c1c", overflowWrap: "anywhere", padding: "8px 10px", borderRadius: "6px", fontSize: "0.82rem" }}>
                 {error}
               </div>
             )}
@@ -492,7 +492,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "10px", marginBottom: "14px" }}>
+              <div className="stats" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "10px", marginBottom: "14px" }}>
                 <div style={{ background: "#f8fafc", padding: "10px", borderRadius: "8px" }}>
                   <div style={{ fontSize: "0.75rem", color: "#64748b" }}>ETA / Forecast Time</div>
                   <strong style={{ fontSize: "0.88rem" }}>{activeMetrics.time || "—"}</strong>
@@ -517,7 +517,8 @@ export default function App() {
                 </div>
               </div>
 
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.84rem" }}>
+              <div style={{ overflowX: "auto" }}>
+<table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.84rem" }}>
                 <thead>
                   <tr style={{ textAlign: "left", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                     <th style={{ padding: "8px 6px" }}>Offset</th>
@@ -543,6 +544,7 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+</div>
             </div>
           )}
         </main>

@@ -7,7 +7,11 @@ import requests
 OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
-OSRM_ROUTE_URL = "https://router.project-osrm.org/route/v1/driving"
+# The second server is used when the public OSRM demo is down
+OSRM_ROUTE_URLS = [
+    "https://router.project-osrm.org/route/v1/driving",
+    "https://routing.openstreetmap.de/routed-car/route/v1/driving",
+]
 
 _WEATHER_CACHE: dict[str, tuple[float, dict[str, list[Any]]]] = {}
 _GEOCODE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -67,10 +71,15 @@ def geocode_place(query: str, timeout: float = 10.0) -> dict[str, Any]:
 
 def _request_osrm_chain(waypoints_latlon, alternatives=False, timeout=15.0):
     coord_str = ";".join(f"{lon},{lat}" for lat, lon in waypoints_latlon)
-    url = f"{OSRM_ROUTE_URL}/{coord_str}"
     params = {"alternatives": "true" if alternatives else "false", "overview": "full", "geometries": "geojson", "steps": "false"}
-    resp = requests.get(url, params=params, timeout=timeout); resp.raise_for_status()
-    return (resp.json() or {}).get("routes") or []
+    for base in OSRM_ROUTE_URLS:
+        try:
+            resp = requests.get(f"{base}/{coord_str}", params=params, timeout=min(timeout, 10), headers={"User-Agent": "weather-truck-routing"})
+            resp.raise_for_status()
+            return resp.json().get("routes") or []
+        except (requests.RequestException, ValueError):
+            continue
+    raise requests.ConnectionError("Routing service is busy. Please try again in a minute.")
 
 def _format_osrm_route(raw, idx, label):
     geom = raw.get("geometry") or {}; raw_coords = geom.get("coordinates") or []
