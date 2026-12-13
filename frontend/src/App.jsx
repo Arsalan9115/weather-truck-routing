@@ -313,8 +313,8 @@ export default function App() {
       ? activeCheckpoint.forecast_48h
       : [];
     const baseHour = Number(hourOffset || 0);
-    return [0, 3, 6, 9, 12].map((step) => {
-      const idx = Math.max(0, Math.min(baseHour + step, list.length - 1));
+    return [0, 3, 6, 9, 12].filter((step) => baseHour + step < list.length).map((step) => {
+      const idx = baseHour + step;
       return { step: baseHour + step, data: list[idx] || null };
     });
   }, [activeCheckpoint, hourOffset]);
