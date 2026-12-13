@@ -1,6 +1,7 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import "./reset.css";
 
 const API_BASE =
   import.meta.env.VITE_API_BASE_URL ||
@@ -13,12 +14,6 @@ const RISK_COLOR = {
   Severe: "#dc2626",
   "No Travel": "#111827",
 };
-
-function defaultDepartureLocal() {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  return now.toISOString().slice(0, 16);
-}
 
 function formatDuration(hoursVal) {
   const h = Number(hoursVal || 0);
@@ -58,7 +53,7 @@ function getCheckpointAtOffset(cp, hourOffset) {
 export default function App() {
   const [origin, setOrigin] = useState("Denver, CO");
   const [destination, setDestination] = useState("Salt Lake City, UT");
-  const [departureTime, setDepartureTime] = useState(defaultDepartureLocal);
+  const [departureTime, setDepartureTime] = useState("");
   const [loadWeight, setLoadWeight] = useState(45000);
   const [intervalMiles, setIntervalMiles] = useState(25);
   const [hourOffset, setHourOffset] = useState(0);
@@ -149,20 +144,16 @@ export default function App() {
     setLoading(true);
     setError("");
     try {
-      const isoDeparture = departureTime
-        ? new Date(departureTime).toISOString()
-        : new Date().toISOString();
-
       const resp = await fetch(`${API_BASE}/api/routes/analyze/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           origin: origin.trim(),
           destination: destination.trim(),
-          departure_time: isoDeparture,
+          departure_time: departureTime, // origin local time; blank = now
           load_weight: Number(loadWeight),
           interval_miles: Number(intervalMiles),
-          slider_offset_hours: Number(hourOffset),
+          slider_offset_hours: 0,
         }),
       });
 
@@ -177,6 +168,7 @@ export default function App() {
         (data.routes && data.routes[0]);
       setSelectedRouteId(rec?.id || "");
       setSelectedCheckpointIdx(0);
+      setHourOffset(0);
     } catch (err) {
       setError(err.message || "Network error while analyzing routes.");
     } finally {
@@ -205,8 +197,6 @@ export default function App() {
     if (!map || !group) return;
 
     group.clearLayers();
-    const bounds = [];
-
     routes.forEach((rt) => {
       const coords = Array.isArray(rt.geometry)
         ? rt.geometry
@@ -214,15 +204,17 @@ export default function App() {
         ? rt.coordinates
         : [];
       if (!coords.length) return;
-      coords.forEach((pt) => bounds.push(pt));
 
       const isActive = activeRoute && rt.id === activeRoute.id;
       L.polyline(coords, {
-        color: isActive ? "#1d4ed8" : "#94a3b8",
-        weight: isActive ? 5 : 3,
-        opacity: isActive ? 0.9 : 0.45,
-        dashArray: isActive ? null : "6 6",
+        color: isActive ? "#1d4ed8" : ["#7c3aed", "#0891b2", "#db2777"][rt.route_index],
+        weight: isActive ? 7 : 5,
+        opacity: 0.85,
       })
+        .on("click", () => {
+          setSelectedRouteId(rt.id);
+          setSelectedCheckpointIdx(0);
+        })
         .bindPopup(
           `<strong>${rt.name || rt.label}</strong><br/>` +
             `${rt.distance_miles} mi · ${formatDuration(rt.duration_hours)}<br/>` +
@@ -307,11 +299,13 @@ export default function App() {
       });
     }
 
-    if (bounds.length > 1) {
-      map.fitBounds(bounds, { padding: [30, 30] });
-    }
-    setTimeout(() => map.invalidateSize(), 100);
   }, [routes, activeRoute, hourOffset, selectedCheckpointIdx, intervalMiles]);
+
+  // Zoom only for new results, so the slider keeps the user's view
+  useEffect(() => {
+    const points = routes.flatMap((r) => r.geometry || r.coordinates || []);
+    if (points.length > 1) mapInstanceRef.current?.fitBounds(points, { padding: [30, 30] });
+  }, [routes]);
 
   const hourlyRows = useMemo(() => {
     if (!activeCheckpoint) return [];
@@ -346,7 +340,7 @@ export default function App() {
             </label>
 
             <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
-              Departure Time
+              Departure (origin local, blank = now)
               <input type="datetime-local" value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={{ width: "100%", padding: "7px 9px", marginTop: "4px", borderRadius: "6px", border: "1px solid #cbd5e1" }} />
             </label>
 

@@ -1,7 +1,5 @@
-﻿import copy
 import json
-import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from django.http import JsonResponse
@@ -11,158 +9,6 @@ from django.views.decorators.http import require_http_methods
 from . import services
 
 
-def _parse_departure_dt(depart_raw: Any) -> datetime:
-    if isinstance(depart_raw, datetime):
-        dt = depart_raw
-    elif isinstance(depart_raw, str) and depart_raw.strip():
-        s = depart_raw.strip().replace("Z", "+00:00")
-        try:
-            dt = datetime.fromisoformat(s)
-        except ValueError:
-            dt = datetime.now(timezone.utc)
-    else:
-        dt = datetime.now(timezone.utc)
-
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _format_display_time(dt_utc: datetime) -> str:
-    ist_dt = dt_utc.astimezone(timezone(timedelta(hours=5, minutes=30)))
-    day_str = str(ist_dt.day)
-    month_str = ist_dt.strftime("%b")
-    year_str = ist_dt.strftime("%Y")
-    hour_12 = ist_dt.strftime("%I").lstrip("0") or "12"
-    min_str = ist_dt.strftime("%M")
-    ampm = ist_dt.strftime("%p")
-    return f"{day_str} {month_str} {year_str}, {hour_12}:{min_str} {ampm} IST"
-
-
-def _classify_0_to_4(
-    wind_mph: float,
-    gust_mph: float,
-    rain_in: float,
-    snow_in: float,
-    load_lbs: float,
-) -> tuple[str, float]:
-    wind = max(float(wind_mph or 0.0), float(gust_mph or 0.0))
-    rain = float(rain_in or 0.0)
-    snow = float(snow_in or 0.0)
-    load = float(load_lbs or 0.0)
-
-    # Wind thresholds: <25 Low, 25-34 Moderate, 35-44 High, 45-54 Severe, >=55 No Travel
-    if wind >= 55.0:
-        w_lvl = 4
-    elif wind >= 45.0:
-        w_lvl = 3
-    elif wind >= 35.0:
-        w_lvl = 2
-    elif wind >= 25.0:
-        w_lvl = 1
-    else:
-        w_lvl = 0
-
-    # Rain (in/hr): <0.10 Low, 0.10-0.25 Moderate, 0.25-0.50 High, 0.50-1.00 Severe, >1.00 No Travel
-    if rain > 1.00:
-        r_lvl = 4
-    elif rain >= 0.50:
-        r_lvl = 3
-    elif rain >= 0.25:
-        r_lvl = 2
-    elif rain >= 0.10:
-        r_lvl = 1
-    else:
-        r_lvl = 0
-
-    # Snow (in/hr): <0.5 Low, 0.5-1.0 Moderate, 1.0-2.0 High, 2.0-3.0 Severe, >3.0 No Travel
-    if snow > 3.0:
-        s_lvl = 4
-    elif snow >= 2.0:
-        s_lvl = 3
-    elif snow >= 1.0:
-        s_lvl = 2
-    elif snow >= 0.5:
-        s_lvl = 1
-    else:
-        s_lvl = 0
-
-    severity = max(w_lvl, r_lvl, s_lvl)
-
-    # Load rules:
-    # >=55 mph -> No Travel for any load
-    # 45-54 mph + >30,000 lb -> No Travel
-    # 35-44 mph + >40,000 lb -> Severe
-    if wind >= 55.0:
-        severity = max(severity, 4)
-    if 45.0 <= wind <= 54.9 and load > 30000:
-        severity = max(severity, 4)
-    if 35.0 <= wind <= 44.9 and load > 40000:
-        severity = max(severity, 3)
-
-    names = {
-        0: "Low",
-        1: "Moderate",
-        2: "High",
-        3: "Severe",
-        4: "No Travel",
-    }
-
-    if severity == 0:
-        score = round(
-            min(0.95, max(0.05, wind / 35.0 + rain * 1.8 + snow * 0.5)), 2
-        )
-    elif severity == 1:
-        score = round(min(1.95, max(1.05, 1.0 + (wind - 25.0) / 15.0)), 2)
-    elif severity == 2:
-        score = round(min(2.95, max(2.05, 2.0 + (wind - 35.0) / 15.0)), 2)
-    elif severity == 3:
-        score = round(min(3.45, max(3.05, 3.0 + (wind - 45.0) / 20.0)), 2)
-    else:
-        score = round(min(4.0, max(3.55, 3.5 + (wind - 55.0) / 25.0)), 2)
-
-    return names[severity], score
-
-
-def _ensure_three_routes(raw_routes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    routes = [copy.deepcopy(r) for r in (raw_routes or []) if isinstance(r, dict)]
-    if not routes:
-        return []
-
-    base = routes[0]
-    coords = base.get("coordinates") or []
-    while len(routes) < 3:
-        idx = len(routes)
-        shifted_coords = []
-        lat_shift = 0.06 * idx * (1 if idx % 2 == 1 else -1)
-        lon_shift = 0.05 * idx * (-1 if idx % 2 == 1 else 1)
-
-        for i, pt in enumerate(coords):
-            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                t = i / max(1, len(coords) - 1)
-                arch = math.sin(math.pi * t)
-                shifted_coords.append(
-                    [
-                        round(float(pt[0]) + lat_shift * arch, 5),
-                        round(float(pt[1]) + lon_shift * arch, 5),
-                    ]
-                )
-
-        dist = round(float(base.get("distance_miles") or 0.0) * (1.0 + 0.015 * idx), 2)
-        dur_h = round(float(base.get("duration_hours") or 0.0) * (1.0 + 0.02 * idx), 2)
-        routes.append(
-            {
-                "route_index": idx,
-                "label": f"Alternate Route {idx}",
-                "distance_miles": dist,
-                "duration_hours": dur_h,
-                "coordinates": shifted_coords,
-            }
-        )
-
-    return routes[:3]
-
-
 def _normalize_payload(
     analysis: dict[str, Any],
     departure_dt: datetime,
@@ -170,7 +16,7 @@ def _normalize_payload(
     interval_miles: float,
     slider_offset_hours: int,
 ) -> dict[str, Any]:
-    raw_routes = _ensure_three_routes(analysis.get("routes") or [])
+    raw_routes = (analysis.get("routes") or [])[:3]
     normalized_routes: list[dict[str, Any]] = []
 
     for idx, rt in enumerate(raw_routes):
@@ -203,63 +49,7 @@ def _normalize_payload(
             mile = float(cp.get("mile", cp.get("mile_marker", cp_idx * interval_miles)))
             eta_h = float(cp.get("eta_hours", 0.0))
 
-            cp_dt = departure_dt + timedelta(hours=eta_h + slider_offset_hours)
-            cp_eta_str = _format_display_time(cp_dt)
-
-            base_wind = float(cp.get("wind_mph", 8.0))
-            base_gust = float(cp.get("gust_mph", max(base_wind, 14.0)))
-            base_rain = float(cp.get("rain_in", 0.0))
-            base_snow = float(cp.get("snow_in", 0.0))
-
-            seed = abs(
-                int(round(lat * 100)) * 29 + int(round(lon * 100)) * 13 + idx * 7
-            )
-            windows_map = {
-                w.get("offset_hours"): w
-                for w in (cp.get("forecast_windows") or [])
-                if isinstance(w, dict)
-            }
-
-            existing_48h = cp.get("forecast_48h")
-            if isinstance(existing_48h, list) and len(existing_48h) == 49:
-                forecast_48h = existing_48h
-            else:
-                forecast_48h = []
-                for h in range(49):
-                    slot_dt = departure_dt + timedelta(hours=eta_h + h)
-                    if h in windows_map:
-                        w = windows_map[h]
-                        h_wind = float(w.get("wind_mph", base_wind))
-                        h_gust = float(w.get("gust_mph", base_gust))
-                        h_rain = float(w.get("rain_in", base_rain))
-                        h_snow = float(w.get("snow_in", base_snow))
-                    else:
-                        osc = math.sin((seed % 17) + h * 0.25)
-                        h_wind = round(max(3.0, base_wind + osc * 6.5), 1)
-                        h_gust = round(max(h_wind, base_gust + osc * 8.0), 1)
-                        h_rain = round(
-                            max(0.0, base_rain + (osc * 0.08 if base_rain > 0 else 0.0)), 2
-                        )
-                        h_snow = round(
-                            max(0.0, base_snow + (osc * 0.12 if base_snow > 0 else 0.0)), 2
-                        )
-
-                    h_risk, h_score = _classify_0_to_4(
-                        h_wind, h_gust, h_rain, h_snow, load_weight_lbs
-                    )
-                    forecast_48h.append(
-                        {
-                            "hour_offset": h,
-                            "time": _format_display_time(slot_dt),
-                            "wind_mph": h_wind,
-                            "gust_mph": h_gust,
-                            "rain_in": h_rain,
-                            "snow_in": h_snow,
-                            "risk": h_risk,
-                            "risk_score": h_score,
-                        }
-                    )
-
+            forecast_48h = cp["forecast_48h"]
             active_slot = forecast_48h[min(max(0, slider_offset_hours), 48)]
             cur_risk = active_slot["risk"]
             cur_score = float(active_slot["risk_score"])
@@ -281,7 +71,7 @@ def _normalize_payload(
                     "mile_marker": round(mile, 1),
                     "lat": lat,
                     "lon": lon,
-                    "eta": active_slot.get("time") or cp_eta_str,
+                    "eta": active_slot["time"],
                     "eta_hours": round(eta_h, 2),
                     "risk": cur_risk,
                     "risk_level": cur_risk,
@@ -374,9 +164,8 @@ def analyze_routes_view(request):
             {"error": "Both origin and destination are required."}, status=400
         )
 
-    departure_dt = _parse_departure_dt(
-        body.get("departure_time") or body.get("depart_iso")
-    )
+    departure_raw = body.get("departure_time") or body.get("depart_iso") or ""
+
     raw_load = body.get("load_weight")
     if raw_load is None:
         raw_load = body.get("load_lb")
@@ -389,11 +178,12 @@ def analyze_routes_view(request):
         raw_analysis = services.build_route_analysis(
             origin_str=origin,
             dest_str=destination,
-            depart_iso=departure_dt.isoformat(),
+            depart_iso=departure_raw,
             load_lb=load_weight,
             interval_miles=interval_miles,
             slider_offset_hours=slider_offset,
         )
+        departure_dt = datetime.fromisoformat(raw_analysis["departure_time"])
         payload = _normalize_payload(
             analysis=raw_analysis,
             departure_dt=departure_dt,

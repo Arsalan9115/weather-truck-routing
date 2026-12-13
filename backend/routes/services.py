@@ -1,4 +1,4 @@
-﻿import math
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,15 +13,9 @@ _WEATHER_CACHE: dict[str, tuple[float, dict[str, list[Any]]]] = {}
 _GEOCODE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SECONDS = 1800
 
-def _format_ist_time(dt_utc: datetime) -> str:
-    ist = dt_utc.astimezone(timezone(timedelta(hours=5, minutes=30)))
-    day_str = str(ist.day)
-    month_str = ist.strftime("%b")
-    year_str = ist.strftime("%Y")
-    hour_12 = ist.strftime("%I").lstrip("0") or "12"
-    min_str = ist.strftime("%M")
-    ampm = ist.strftime("%p")
-    return f"{day_str} {month_str} {year_str}, {hour_12}:{min_str} {ampm} IST"
+def _format_local_time(dt_utc: datetime, offset_seconds: int, abbr: str) -> str:
+    local = dt_utc.astimezone(timezone(timedelta(seconds=offset_seconds)))
+    return f"{local.day} {local:%b %Y, %I:%M %p} {abbr}"
 
 def _parse_dt(depart_iso: str | None) -> datetime:
     if depart_iso and str(depart_iso).strip():
@@ -35,18 +29,6 @@ def _parse_dt(depart_iso: str | None) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-def _fallback_hourly_block(hours: int = 72, lat: float = 40.0, lon: float = -100.0) -> dict[str, list[Any]]:
-    seed = abs(int(round(lat * 100)) * 31 + int(round(lon * 100)) * 17)
-    winds, gusts, rains, snows, precips = [], [], [], [], []
-    for h in range(hours):
-        wave = math.sin((seed % 19) + h * 0.28)
-        base_wind = round(max(4.0, 10.0 + (seed % 8) + wave * 6.0), 1)
-        gust = round(max(base_wind + 2.0, base_wind * 1.2), 1)
-        rain = round(max(0.0, (wave - 0.65) * 0.12), 2) if lat < 42.5 else 0.0
-        snow = round(max(0.0, (wave - 0.65) * 0.20), 2) if lat >= 42.5 else 0.0
-        winds.append(base_wind); gusts.append(gust); rains.append(rain); snows.append(snow); precips.append(round(rain + snow, 2))
-    return {"time": [f"hour-{i}" for i in range(hours)], "wind_speed_10m": winds, "wind_gusts_10m": gusts, "rain": rains, "snowfall": snows, "precipitation": precips}
 
 def _coord_key(lat: float, lon: float) -> str:
     return f"{round(float(lat), 2)}:{round(float(lon), 2)}"
@@ -141,45 +123,33 @@ def sample_checkpoints(coordinates, interval_miles=25.0, total_duration_hours=6.
         checkpoints.append(build_point(end_miles, last_lat, last_lon, len(checkpoints)))
     return checkpoints
 
-def fetch_batch_hourly_weather(checkpoints, forecast_days=3, timeout=15.0):
-    if not checkpoints: return {}
-    now = time.time(); result = {}; unique_to_fetch = {}
+def fetch_batch_hourly_weather(checkpoints, forecast_days=3, timeout=20.0):
+    """Hourly forecast per checkpoint. Raises ValueError rather than guessing weather."""
+    now = time.time(); keys = {}
     for cp in checkpoints:
-        lat = float(cp["lat"]); lon = float(cp["lon"]); exact_key = f"{lat},{lon}"; ckey = f"{_coord_key(lat, lon)}:{forecast_days}"
-        cached = _WEATHER_CACHE.get(ckey)
-        if cached and (now - cached[0]) < _CACHE_TTL_SECONDS: result[exact_key] = cached[1]
-        elif ckey not in unique_to_fetch: unique_to_fetch[ckey] = (lat, lon)
-    if unique_to_fetch:
-        keys_list = list(unique_to_fetch.keys()); coords_list = [unique_to_fetch[k] for k in keys_list]
-        for start in range(0, len(coords_list), 8):
-            chunk_keys = keys_list[start:start+8]; chunk_coords = coords_list[start:start+8]
-            params = {"latitude": ",".join(str(round(lat, 2)) for lat, _ in chunk_coords), "longitude": ",".join(str(round(lon, 2)) for _, lon in chunk_coords), "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,precipitation", "wind_speed_unit": "mph", "precipitation_unit": "inch", "forecast_days": forecast_days, "timezone": "UTC"}
-            payload = None
-            for attempt in range(3):
-                try:
-                    resp = requests.get(OPEN_METEO_FORECAST_URL, params=params, timeout=timeout)
-                    if resp.status_code == 429: time.sleep(1.25 * (attempt + 1)); continue
-                    resp.raise_for_status(); payload = resp.json(); break
-                except requests.HTTPError as exc:
-                    if exc.response is not None and exc.response.status_code == 429: time.sleep(1.25 * (attempt + 1)); continue
-                    break
-                except requests.RequestException: break
-            if isinstance(payload, list):
-                for idx, (ckey, (clat, clon)) in enumerate(zip(chunk_keys, chunk_coords)):
-                    hourly = (payload[idx] or {}).get("hourly") or _fallback_hourly_block(lat=clat, lon=clon)
-                    _WEATHER_CACHE[ckey] = (time.time(), hourly)
-            elif isinstance(payload, dict) and isinstance(payload.get("hourly"), dict):
-                hourly = payload["hourly"]
-                for ckey in chunk_keys: _WEATHER_CACHE[ckey] = (time.time(), hourly)
-            else:
-                for ckey, (clat, clon) in zip(chunk_keys, chunk_coords): _WEATHER_CACHE[ckey] = (time.time(), _fallback_hourly_block(lat=clat, lon=clon))
-            time.sleep(0.25)
-    for cp in checkpoints:
-        lat = float(cp["lat"]); lon = float(cp["lon"]); exact_key = f"{lat},{lon}"
-        if exact_key not in result:
-            ckey = f"{_coord_key(lat, lon)}:{forecast_days}"; entry = _WEATHER_CACHE.get(ckey)
-            result[exact_key] = entry[1] if entry else _fallback_hourly_block(lat=lat, lon=lon)
-    return result
+        keys[f"{cp['lat']},{cp['lon']}"] = (f"{_coord_key(cp['lat'], cp['lon'])}:{forecast_days}", cp["lat"], cp["lon"])
+    missing = {ck: (lat, lon) for ck, lat, lon in keys.values()
+               if ck not in _WEATHER_CACHE or now - _WEATHER_CACHE[ck][0] >= _CACHE_TTL_SECONDS}
+    items = list(missing.items())
+    for start in range(0, len(items), 50):
+        chunk = items[start:start + 50]
+        params = {"latitude": ",".join(str(round(lat, 2)) for _, (lat, _lon) in chunk),
+                  "longitude": ",".join(str(round(lon, 2)) for _, (_lat, lon) in chunk),
+                  "hourly": "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall",
+                  "wind_speed_unit": "mph", "precipitation_unit": "inch",
+                  "forecast_days": forecast_days, "timezone": "auto", "timeformat": "unixtime"}
+        payload = None
+        for attempt in range(3):
+            try:
+                resp = requests.get(OPEN_METEO_FORECAST_URL, params=params, timeout=timeout)
+                resp.raise_for_status(); payload = resp.json(); break
+            except requests.RequestException:
+                time.sleep(1.5 * (attempt + 1))
+        if payload is None:
+            raise ValueError("Weather service is unavailable. Please try again.")
+        for (ck, _), loc in zip(chunk, payload if isinstance(payload, list) else [payload]):
+            _WEATHER_CACHE[ck] = (now, {**loc["hourly"], "utc_offset": loc["utc_offset_seconds"], "tz": loc["timezone_abbreviation"]})
+    return {key: _WEATHER_CACHE[ck][1] for key, (ck, _, _) in keys.items()}
 
 def classify_checkpoint_weather(wind_mph, gust_mph, rain_in, snow_in, load_weight_lbs):
     wind = float(wind_mph or 0.0); rain = float(rain_in or 0.0); snow = float(snow_in or 0.0); load = float(load_weight_lbs or 0.0)
@@ -202,28 +172,25 @@ def evaluate_route_corridor(route, checkpoints, weather_map, load_weight_lbs, de
     evaluated_points = []; scores = []; severe_miles = 0.0; high_miles = 0.0; no_travel_miles = 0.0; prev_mile = 0.0
     for cp in checkpoints:
         key = f"{cp['lat']},{cp['lon']}"
-        hourly = weather_map.get(key) or _fallback_hourly_block(lat=float(cp.get("lat", 40.0)), lon=float(cp.get("lon", -100.0)))
-        winds = hourly.get("wind_speed_10m") or [8.0]; gusts = hourly.get("wind_gusts_10m") or [14.0]; rains = hourly.get("rain") or [0.0]; snows = hourly.get("snowfall") or [0.0]
-        max_len = max(len(winds), len(gusts), len(rains), len(snows), 1)
+        hourly = weather_map[key]
+        times = hourly["time"]
         eta_h = float(cp.get("eta_hours", 0.0))
-        # FIX: Departure Time ka index dhoondh, phir ETA add kar
-        times = hourly.get("time") or []; depart_idx = 0
-        for i, t in enumerate(times):
-            try:
-                if datetime.fromisoformat(str(t).replace("Z", "+00:00")) >= departure_dt:
-                    depart_idx = i; break
-            except Exception: pass
-        base_hour_idx = max(0, min(depart_idx + int(round(eta_h)), max_len - 1))
+        arrival = departure_dt + timedelta(hours=eta_h)
         forecast_48h = []
         for h in range(49):
-            w_idx = max(0, min(base_hour_idx + h, max_len - 1))
-            w_wind = round(float(winds[w_idx] if w_idx < len(winds) else 8.0), 1)
-            w_gust = round(float(gusts[w_idx] if w_idx < len(gusts) else 14.0), 1)
-            w_rain = round(float(rains[w_idx] if w_idx < len(rains) else 0.0), 2)
-            w_snow = round(float(snows[w_idx] if w_idx < len(snows) else 0.0), 2)
+            slot_dt = arrival + timedelta(hours=h)
+            # hourly precipitation is the total for the hour ENDING at times[i]
+            target = slot_dt.timestamp()
+            w_idx = next((i for i, t in enumerate(times) if t >= target), None)
+            if w_idx is None:
+                raise ValueError("Trip goes beyond the 16-day forecast. Choose an earlier departure.")
+            value = lambda name: float(hourly[name][w_idx] or 0.0)
+            w_wind = round(value("wind_speed_10m"), 1)
+            w_gust = round(value("wind_gusts_10m"), 1)
+            w_rain = round(value("rain") + value("showers"), 2)
+            w_snow = round(value("snowfall"), 2)
             w_risk = classify_checkpoint_weather(w_wind, w_gust, w_rain, w_snow, load_weight_lbs)
-            slot_dt = departure_dt + timedelta(hours=eta_h + h)
-            forecast_48h.append({"hour_offset": h, "time": _format_ist_time(slot_dt), "wind_mph": w_wind, "gust_mph": w_gust, "rain_in": w_rain, "snow_in": w_snow, "risk": w_risk["risk_level"], "risk_level": w_risk["risk_level"], "risk_score": w_risk["risk_score"]})
+            forecast_48h.append({"hour_offset": h, "time": _format_local_time(slot_dt, hourly["utc_offset"], hourly["tz"]), "wind_mph": w_wind, "gust_mph": w_gust, "rain_in": w_rain, "snow_in": w_snow, "risk": w_risk["risk_level"], "risk_level": w_risk["risk_level"], "risk_score": w_risk["risk_score"]})
         slider_h = max(0, min(int(slider_offset_hours or 0), 48))
         active_slot = forecast_48h[slider_h]; cur_risk = active_slot["risk"]; cur_score = float(active_slot["risk_score"]); scores.append(cur_score)
         mile_val = float(cp.get("mile_marker", prev_mile)); seg_len = max(0.0, mile_val - prev_mile)
@@ -237,19 +204,31 @@ def evaluate_route_corridor(route, checkpoints, weather_map, load_weight_lbs, de
 
 def analyze_corridor_routes(origin_query, destination_query, departure_time=None, load_weight_lbs=24000.0, checkpoint_interval_miles=25.0, slider_offset_hours=0):
     origin = geocode_place(origin_query); destination = geocode_place(destination_query)
-    raw_routes = fetch_osrm_routes(origin, destination); departure_dt = _parse_dt(departure_time)
+    raw_routes = fetch_osrm_routes(origin, destination)
     route_checkpoint_pairs = []; all_checkpoints = []
     for r in raw_routes:
         cps = sample_checkpoints(coordinates=r.get("coordinates") or [], interval_miles=checkpoint_interval_miles, total_duration_hours=r.get("duration_hours") or 6.0, total_distance_miles=r.get("distance_miles") or 0.0)
         route_checkpoint_pairs.append((r, cps)); all_checkpoints.extend(cps)
-    weather_map = fetch_batch_hourly_weather(all_checkpoints, forecast_days=3)
+    # A departure without a timezone means local time at the origin
+    text = str(departure_time or "").strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text) if text else datetime.now(timezone.utc)
+    approx = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    longest = max(r["duration_hours"] for r in raw_routes)
+    hours_ahead = (approx - datetime.now(timezone.utc)).total_seconds() / 3600 + longest + 48
+    days = max(3, min(16, math.ceil(hours_ahead / 24) + 2))
+    weather_map = fetch_batch_hourly_weather(all_checkpoints, forecast_days=days)
+    if parsed.tzinfo:
+        departure_dt = parsed.astimezone(timezone.utc)
+    else:
+        first = all_checkpoints[0]
+        offset = weather_map[f"{first['lat']},{first['lon']}"]["utc_offset"]
+        departure_dt = parsed.replace(tzinfo=timezone(timedelta(seconds=offset))).astimezone(timezone.utc)
     evaluated_routes = []
     for idx, (r, cps) in enumerate(route_checkpoint_pairs):
         ev = evaluate_route_corridor(route=r, checkpoints=cps, weather_map=weather_map, load_weight_lbs=load_weight_lbs, departure_dt=departure_dt, slider_offset_hours=slider_offset_hours)
         evaluated_routes.append({**ev, "id": f"route-{idx}", "name": "Primary Route" if idx == 0 else f"Alternate Route {idx}", "recommended": False})
     recommended_id = ""
     if evaluated_routes:
-        # FIX: No Travel sabse pehle
         best = min(evaluated_routes, key=lambda item: (float(item["summary"]["no_travel_miles"]), float(item["summary"]["severe_miles"]), float(item["summary"]["high_miles"]), float(item["summary"]["avg_risk_score"]), float(item.get("duration_hours", 0.0)), int(item.get("route_index", 0))))
         best["recommended"] = True; recommended_id = best["id"]
     return {"origin": origin, "destination": destination, "departure_time": departure_dt.isoformat(), "load_weight_lbs": float(load_weight_lbs), "checkpoint_interval_miles": float(checkpoint_interval_miles), "slider_offset_hours": int(slider_offset_hours or 0), "recommended_route_id": recommended_id, "routes": evaluated_routes}
